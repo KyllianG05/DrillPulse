@@ -37,6 +37,7 @@ def update_match_progress(
     progress_pct: int,
     stage: str,
     error_message: str | None = None,
+    resolved_title: str | None = None,
 ) -> tuple[str, str]:
     """Update match processing progress in PostgreSQL and return (title, opponent)."""
     match_uuid = uuid.UUID(match_id)
@@ -48,6 +49,8 @@ def update_match_progress(
         match.progress_pct = max(0, min(100, progress_pct))
         match.current_stage = stage
         match.error_message = error_message
+        if resolved_title and match.title.startswith("Analyse Match"):
+            match.title = resolved_title[:220]
         match.updated_at = datetime.now(timezone.utc)
         title = match.title
         opponent = match.opponent

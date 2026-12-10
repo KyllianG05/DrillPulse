@@ -1,4 +1,4 @@
-"""FFmpeg 5 FPS video frame extractor and optical/histogram dead-time filter."""
+"""FFmpeg 5 FPS video frame extractor (with HTTP Range timestamp seeking) and dead-time filter."""
 
 from __future__ import annotations
 
@@ -40,7 +40,7 @@ class PreprocessedVideoResult:
 
 
 def format_match_timestamp(seconds: float) -> str:
-    """Convert elapsed match seconds to MM:SS string."""
+    """Convert elapsed match seconds to MM:SS (or HH:MM:SS if >= 100 min) string."""
     total_sec = max(0, int(round(seconds)))
     minutes = total_sec // 60
     rem_sec = total_sec % 60
@@ -60,51 +60,70 @@ def extract_and_filter_frames(
     sample_fps: int = 5,
     width: int = 1280,
     height: int = 720,
-    min_motion_threshold: float = 1.6,
+    min_motion_threshold: float = 0.85,
+    segments: list[tuple[float, float]] | None = None,
 ) -> PreprocessedVideoResult:
     """
-    Decode match video strictly at 5 FPS (1280x720) via FFmpeg and filter out
-    static dead-time sequences (water breaks, conversion setups, stoppages).
+    Decode match video strictly at 5 FPS (1280x720) via FFmpeg (supporting HTTP Range
+    timestamp segments like `#t=12:02`) and filter out static dead-time frames.
     """
     temp_dir = Path(tempfile.gettempdir()) / f"frames_{match_id}"
     cleanup_temp_frames(temp_dir)
     temp_dir.mkdir(parents=True, exist_ok=True)
 
-    output_pattern = str(temp_dir / "frame_%06d.jpg")
-    logger.info(
-        "Extracting frames at %d FPS (%dx%d) from %s into %s",
-        sample_fps,
-        width,
-        height,
-        video_source,
-        temp_dir,
-    )
+    effective_segments = segments if segments else [(0.0, 0.0)]
+    extracted_entries: list[tuple[float, Path]] = []
 
     try:
-        (
-            ffmpeg.input(video_source)
-            .filter("fps", fps=sample_fps)
-            .filter("scale", width, height)
-            .output(output_pattern, qscale=4, loglevel="error")
-            .overwrite_output()
-            .run(capture_stdout=True, capture_stderr=True)
-        )
+        for seg_idx, (start_sec, duration_sec) in enumerate(effective_segments):
+            seg_pattern = str(temp_dir / f"seg{seg_idx:02d}_frame_%06d.jpg")
+            input_kwargs: dict[str, float] = {}
+            if start_sec > 0:
+                input_kwargs["ss"] = round(start_sec, 2)
+            if duration_sec > 0:
+                input_kwargs["t"] = round(duration_sec, 2)
+
+            logger.info(
+                "Extracting segment #%d (start=%.1fs, duration=%s) at %d FPS (%dx%d) into %s",
+                seg_idx + 1,
+                start_sec,
+                f"{duration_sec:.1f}s" if duration_sec > 0 else "full",
+                sample_fps,
+                width,
+                height,
+                temp_dir,
+            )
+
+            (
+                ffmpeg.input(video_source, **input_kwargs)
+                .filter("fps", fps=sample_fps)
+                .filter("scale", width, height)
+                .output(seg_pattern, qscale=4, loglevel="error")
+                .overwrite_output()
+                .run(capture_stdout=True, capture_stderr=True)
+            )
+
+            seg_files = sorted(temp_dir.glob(f"seg{seg_idx:02d}_frame_*.jpg"))
+            for local_i, fpath in enumerate(seg_files):
+                true_match_sec = start_sec + (local_i / float(sample_fps))
+                extracted_entries.append((true_match_sec, fpath))
+
     except ffmpeg.Error as exc:
         stderr_msg = exc.stderr.decode("utf-8", errors="replace") if exc.stderr else str(exc)
         cleanup_temp_frames(temp_dir)
         raise RuntimeError(f"FFmpeg extraction failed: {stderr_msg}") from exc
 
-    frame_files = sorted(temp_dir.glob("frame_*.jpg"))
-    total_frames = len(frame_files)
+    total_frames = len(extracted_entries)
     if total_frames == 0:
         cleanup_temp_frames(temp_dir)
-        raise RuntimeError(f"No frames extracted by FFmpeg from {video_source}")
+        raise RuntimeError(f"Aucune image extraite par FFmpeg depuis la source vidéo.")
 
     active_frames: list[SampledFrame] = []
     prev_gray: np.ndarray | None = None
     prev_hist: np.ndarray | None = None
+    prev_sec: float = -999.0
 
-    for idx, frame_path in enumerate(frame_files):
+    for idx, (match_sec, frame_path) in enumerate(extracted_entries):
         img = cv2.imread(str(frame_path))
         if img is None:
             continue
@@ -115,9 +134,8 @@ def extract_and_filter_frames(
         hist = cv2.calcHist([hsv], [0, 1], None, [24, 24], [0, 180, 0, 256])
         cv2.normalize(hist, hist)
 
-        match_sec = idx / float(sample_fps)
-
-        if prev_gray is None or prev_hist is None:
+        # Reset motion baseline across discontinuous segments
+        if prev_gray is None or prev_hist is None or (match_sec - prev_sec) > 2.0:
             motion_score = min_motion_threshold + 1.0
         else:
             pixel_diff = float(np.mean(cv2.absdiff(gray, prev_gray)))
@@ -127,31 +145,30 @@ def extract_and_filter_frames(
 
         prev_gray = gray
         prev_hist = hist
+        prev_sec = match_sec
 
         if motion_score >= min_motion_threshold:
             active_frames.append(
                 SampledFrame(
                     frame_index=idx,
-                    match_second=match_sec,
+                    match_second=round(match_sec, 2),
                     timestamp_str=format_match_timestamp(match_sec),
                     file_path=frame_path,
                     motion_score=round(motion_score, 3),
                 )
             )
         else:
-            # Delete inactive dead-time frame immediately to minimize temp storage
             frame_path.unlink(missing_ok=True)
 
-    # Guarantee at least a subset of frames if clip was very static (e.g., short synthetic test video)
-    if not active_frames and frame_files:
-        fallback_first = temp_dir / "frame_000001.jpg"
-        if fallback_first.exists():
+    if not active_frames and extracted_entries:
+        first_sec, first_path = extracted_entries[0]
+        if first_path.exists():
             active_frames.append(
                 SampledFrame(
                     frame_index=0,
-                    match_second=0.0,
-                    timestamp_str="00:00",
-                    file_path=fallback_first,
+                    match_second=round(first_sec, 2),
+                    timestamp_str=format_match_timestamp(first_sec),
+                    file_path=first_path,
                     motion_score=0.0,
                 )
             )
@@ -189,19 +206,16 @@ def generate_synthetic_rugby_mp4(
     total_frames = duration_sec * fps
     for f_idx in range(total_frames):
         canvas = np.zeros((height, width, 3), dtype=np.uint8)
-        canvas[:] = (34, 82, 36)  # Grass BGR
+        canvas[:] = (34, 82, 36)
 
-        # Draw panoramic trapezoid pitch lines
         pts = np.array([[140, 640], [1140, 640], [980, 190], [300, 190]], np.int32)
         cv2.polylines(canvas, [pts], isClosed=True, color=(225, 235, 225), thickness=2)
         cv2.line(canvas, (640, 190), (640, 640), (225, 235, 225), 2)
 
-        # Draw moving defensive line (emerald jerseys) + attacking line (sky jerseys)
         shift_x = int(18 * np.sin(f_idx * 0.25))
         for p in range(10):
             px = 230 + p * 82 + (28 if p >= 5 else 0) + shift_x
             py = 240 + p * 38
-            # Torso + legs rectangle
             cv2.rectangle(canvas, (px - 8, py - 34), (px + 8, py), (75, 195, 45), -1)
             cv2.circle(canvas, (px, py - 40), 5, (190, 200, 220), -1)
 

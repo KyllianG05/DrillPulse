@@ -7,36 +7,36 @@ import numpy as np
 
 from shared.constants import PITCH_LENGTH_METERS, PITCH_WIDTH_METERS
 
-# Default 6-point calibration for a standard 1280x720 panoramic camera (Veo 180° tripod at halfway line)
-# Reference landmarks map camera pixel coordinates (u, v) to World Rugby pitch meters (X in [0,100], Y in [0,70]):
-# - Near touchline (Y = 0m) and far touchline (Y = 70m) intersections with 22m, 50m (halfway), and 78m (opp 22m) lines.
+# Default 6-point calibration for 1280x720 Veo 1080p Rugby camera perspective:
+# Calibrated on real Veo 16:9 match framing (38m longitudinal active window x 62m pitch width,
+# far touchline at v ~ 276 px, near 15m channel at v ~ 645 px).
 DEFAULT_CAMERA_LANDMARKS_PX = np.array(
     [
-        [150.0, 645.0],   # (X=22m, Y=0m)  Near 22m left
-        [640.0, 665.0],   # (X=50m, Y=0m)  Halfway near touchline
-        [1130.0, 645.0],  # (X=78m, Y=0m)  Near 22m right
-        [335.0, 205.0],   # (X=22m, Y=70m) Far 22m left
-        [640.0, 195.0],   # (X=50m, Y=70m) Halfway far touchline
-        [945.0, 205.0],   # (X=78m, Y=70m) Far 22m right
+        [140.0, 645.0],   # (X=36m, Y=10m) Near left 10m/15m
+        [535.0, 655.0],   # (X=50m, Y=10m) Halfway near 15m cross
+        [1120.0, 645.0],  # (X=64m, Y=10m) Near right 10m/15m
+        [373.0, 278.0],   # (X=36m, Y=68m) Far touchline left
+        [680.0, 275.0],   # (X=46m, Y=68m) Far touchline center
+        [930.0, 280.0],   # (X=54m, Y=68m) Far touchline halfway flag
     ],
     dtype=np.float32,
 )
 
 DEFAULT_PITCH_LANDMARKS_M = np.array(
     [
-        [22.0, 0.0],
-        [50.0, 0.0],
-        [78.0, 0.0],
-        [22.0, 70.0],
-        [50.0, 70.0],
-        [78.0, 70.0],
+        [36.0, 10.0],
+        [50.0, 10.0],
+        [64.0, 10.0],
+        [36.0, 68.0],
+        [46.0, 68.0],
+        [54.0, 68.0],
     ],
     dtype=np.float32,
 )
 
 
 class PitchHomography:
-    """Projective transformer converting panoramic camera pixels (u, v) to 100m x 70m pitch coordinates."""
+    """Projective transformer converting Veo camera pixels (u, v) to 100m x 70m pitch coordinates."""
 
     def __init__(
         self,
@@ -81,15 +81,15 @@ class PitchHomography:
         projected = cv2.perspectiveTransform(reshaped, self.homography_matrix).reshape(-1, 2)
 
         if clamp_to_pitch:
-            projected[:, 0] = np.clip(projected[:, 0], -8.0, PITCH_LENGTH_METERS + 8.0)
-            projected[:, 1] = np.clip(projected[:, 1], 0.0, PITCH_WIDTH_METERS)
+            projected[:, 0] = np.clip(projected[:, 0], 2.0, PITCH_LENGTH_METERS - 2.0)
+            projected[:, 1] = np.clip(projected[:, 1], 1.5, PITCH_WIDTH_METERS - 1.5)
         return projected
 
     def meters_to_pixels(
         self,
         points_xy: list[tuple[float, float]] | np.ndarray,
     ) -> np.ndarray:
-        """Inverse projection from metric pitch coordinates (X, Y) to panoramic camera pixels (u, v)."""
+        """Inverse projection from metric pitch coordinates (X, Y) to camera pixels (u, v)."""
         arr = np.asarray(points_xy, dtype=np.float32)
         if arr.size == 0:
             return np.empty((0, 2), dtype=np.float32)

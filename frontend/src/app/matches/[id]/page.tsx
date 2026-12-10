@@ -149,11 +149,15 @@ export default function MatchDiagnosticPage() {
             <h1 className="text-2xl sm:text-3xl font-bold text-white tracking-tight">
               {match.title}
             </h1>
-            {match.is_demo && (
-              <span className="no-print px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-mono text-xs">
+            {telemetry?.pipeline_mode === "real_cv_yolo11" ? (
+              <span className="no-print px-2.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/50 text-emerald-200 font-mono text-xs font-semibold">
+                ✓ Vidéo Réelle YOLOv11 + ByteTrack ({telemetry.device_used.toUpperCase()})
+              </span>
+            ) : match.is_demo ? (
+              <span className="no-print px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-300 font-mono text-xs">
                 Simulation Homographique 180°
               </span>
-            )}
+            ) : null}
           </div>
           <p className="text-xs sm:text-sm text-slate-400">
             {match.club_name} ({match.club_division}) • {match.competition} •{" "}

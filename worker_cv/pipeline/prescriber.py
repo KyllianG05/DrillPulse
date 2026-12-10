@@ -191,8 +191,15 @@ def _deterministic_local_prescription(
         else f"{realign.avg_realignment_sec:.1f} s en moyenne"
     )
 
+    dur_sec = diagnostic.effective_play_duration_sec
+    dur_txt = (
+        f"{dur_sec} s de séquence vidéo"
+        if dur_sec < 90
+        else f"{dur_sec // 60} min de jeu effectif"
+    )
+
     tactical_summary = (
-        f"Sur {diagnostic.effective_play_duration_sec // 60} min de jeu effectif analysées à {diagnostic.sample_fps} FPS, "
+        f"Sur {dur_txt} analysées à {diagnostic.sample_fps} FPS, "
         f"votre premier rideau maintient un espacement moyen de {d_line.avg_spacing_meters:.1f} m "
         f"(score d'intégrité {d_line.line_integrity_score}/100), mais concède {d_line.critical_gaps_count} brèches "
         f"critiques > 5,0 m avec {worst_gap_txt}. "

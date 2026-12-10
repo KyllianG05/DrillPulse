@@ -111,7 +111,7 @@ export function QuickMatchSubmit({ onMatchCreated }: QuickMatchSubmitProps) {
             htmlFor="input-video-url"
             className="block text-xs font-medium text-slate-300 mb-1.5"
           >
-            Lien de partage Veo ou URL / chemin vidéo (.mp4)
+            Lien de match Veo (avec ou sans #t=MM:SS) ou URL .mp4
           </label>
           <div className="relative">
             <Video className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -120,7 +120,7 @@ export function QuickMatchSubmit({ onMatchCreated }: QuickMatchSubmitProps) {
               type="text"
               value={videoUrl}
               onChange={(e) => setVideoUrl(e.target.value)}
-              placeholder="https://app.veo.co/matches/demo-match-1080p.mp4"
+              placeholder="https://app.veo.co/matches/mon-match/#t=12:02"
               className="w-full pl-9 pr-3 py-2.5 rounded-lg bg-[#090d16] border border-slate-800 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#22c55e] transition-colors"
             />
           </div>

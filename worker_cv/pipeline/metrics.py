@@ -106,22 +106,26 @@ def _analyze_single_frame_curtain(
     if len(defenders) < 3:
         return 35.0, [], [], p_frame.players, 0
 
-    # Identify front defensive line median X (using top 80% most advanced defenders to exclude #15 fullback)
-    sorted_by_x = sorted(defenders, key=lambda d: d.x, reverse=True)
-    front_count = max(3, min(12, int(round(len(sorted_by_x) * 0.8))))
-    rough_median_x = float(np.median([d.x for d in sorted_by_x[:front_count]]))
+    # Identify main defensive curtain cluster via median X
+    rough_median_x = float(np.median([d.x for d in defenders]))
 
     first_curtain: list[PlayerNode2D] = []
     backfield: list[PlayerNode2D] = []
     for d in defenders:
-        if (rough_median_x - d.x) <= 9.5:
+        if abs(d.x - rough_median_x) <= 6.0:
             first_curtain.append(d)
         else:
             backfield.append(d.model_copy(update={"in_first_curtain": False}))
 
     if len(first_curtain) < 3:
-        first_curtain = sorted_by_x[: max(3, len(sorted_by_x))]
-        backfield = []
+        sorted_by_median_dist = sorted(defenders, key=lambda d: abs(d.x - rough_median_x))
+        first_curtain = sorted_by_median_dist[: min(8, len(defenders))]
+        curtain_ids = {d.track_id for d in first_curtain}
+        backfield = [
+            d.model_copy(update={"in_first_curtain": False})
+            for d in defenders
+            if d.track_id not in curtain_ids
+        ]
 
     median_line_x = round(float(np.median([d.x for d in first_curtain])), 2)
     curtain_sorted_y = sorted(first_curtain, key=lambda d: d.y)
@@ -134,6 +138,9 @@ def _analyze_single_frame_curtain(
         left_d = curtain_sorted_y[idx]
         right_d = curtain_sorted_y[idx + 1]
         dist = float(np.hypot(right_d.x - left_d.x, right_d.y - left_d.y))
+        # Adjacent intervals > 14.5m represent an unpopulated far blindside/openside wing, not an internal curtain interval
+        if dist > 14.5:
+            continue
         spacings.append(dist)
         if dist > gap_threshold_m:
             breach_member_ids.add(left_d.track_id)
@@ -156,6 +163,18 @@ def _analyze_single_frame_curtain(
     aligned_within_tolerance = 0
     for d in curtain_sorted_y:
         offset_x = round(d.x - median_line_x, 2)
+        if abs(offset_x) > 6.5:
+            backfield.append(
+                d.model_copy(
+                    update={
+                        "in_first_curtain": False,
+                        "is_breach_edge": False,
+                        "is_desync": False,
+                        "line_offset_m": offset_x,
+                    }
+                )
+            )
+            continue
         is_desync = abs(offset_x) > desync_threshold_m
         if not is_desync:
             aligned_within_tolerance += 1
@@ -201,8 +220,15 @@ def compute_tactical_metrics(
 
     active_fixation_start: ProjectedFrame2D | None = None
     active_fixation_worst_snapshot: tuple[ProjectedFrame2D, float, list[PlayerNode2D], list[BreachZone2D]] | None = None
-    last_gap_bucket = -999
-    last_desync_bucket = -999
+    last_gap_bucket = -9999
+    last_desync_bucket = -9999
+
+    if len(projected_frames) >= 2:
+        time_span = projected_frames[-1].match_second - projected_frames[0].match_second
+    else:
+        time_span = 0.0
+    gap_dedup_sec = 4 if time_span <= 120.0 else 12
+    desync_dedup_sec = 5 if time_span <= 120.0 else 15
 
     for p_frame in projected_frames:
         median_x, spacings, breaches, enriched_players, aligned_count = _analyze_single_frame_curtain(
@@ -213,8 +239,8 @@ def compute_tactical_metrics(
         all_spacings.extend(spacings)
         sec_int = int(round(p_frame.match_second))
 
-        # 1. Track critical spacing breaches (> 5.0m), deduplicating within 12-second windows
-        if breaches and (sec_int - last_gap_bucket) >= 12:
+        # 1. Track critical spacing breaches (> 5.0m)
+        if breaches and abs(sec_int - last_gap_bucket) >= gap_dedup_sec:
             worst_b = max(breaches, key=lambda b: b.gap_meters)
             snap_id = f"snap-gap-{sec_int}"
             last_gap_bucket = sec_int
@@ -251,11 +277,11 @@ def compute_tactical_metrics(
             )
             gap_candidates.append((gap_event, snapshot))
 
-        # 2. Track desynchronized rushes / dog-legs (> 1.5m offset), deduplicating within 15-second windows
+        # 2. Track desynchronized rushes / dog-legs (> 1.5m offset)
         desync_defenders = [
             p for p in enriched_players if p.team == "defense" and p.in_first_curtain and p.is_desync
         ]
-        if desync_defenders and (sec_int - last_desync_bucket) >= 15:
+        if desync_defenders and abs(sec_int - last_desync_bucket) >= desync_dedup_sec:
             worst_d = max(desync_defenders, key=lambda d: abs(d.line_offset_m))
             snap_id = f"snap-desync-{sec_int}"
             last_desync_bucket = sec_int
@@ -304,6 +330,11 @@ def compute_tactical_metrics(
             active_fixation_worst_snapshot = (p_frame, median_x, enriched_players, breaches)
         elif active_fixation_start is not None:
             elapsed = round(p_frame.match_second - active_fixation_start.match_second, 2)
+            if elapsed > 15.0 or elapsed < 0.0:
+                # Discontinuous segment boundary
+                active_fixation_start = p_frame
+                active_fixation_worst_snapshot = (p_frame, median_x, enriched_players, breaches)
+                continue
             # Save midpoint disordered state (~1.6s after ruck) for visual snapshot if phase proves slow
             if 1.0 <= elapsed <= 2.8:
                 active_fixation_worst_snapshot = (p_frame, median_x, enriched_players, breaches)

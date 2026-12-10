@@ -1,4 +1,4 @@
-"""Celery Worker executing the 5 FPS Computer Vision & Rugby Drill Prescription pipeline."""
+"""Celery Worker executing the 5 FPS Computer Vision (Veo / MP4) & Rugby Drill Prescription pipeline."""
 
 from __future__ import annotations
 
@@ -13,10 +13,15 @@ from config import get_worker_settings
 from db import persist_match_results, update_match_progress
 from pipeline.homography import PitchHomography
 from pipeline.metrics import compute_tactical_metrics, project_tracked_sequence
-from pipeline.preprocessor import cleanup_temp_frames, extract_and_filter_frames
+from pipeline.preprocessor import (
+    cleanup_temp_frames,
+    extract_and_filter_frames,
+    format_match_timestamp,
+)
 from pipeline.prescriber import generate_training_prescription
 from pipeline.synthetic_generator import generate_synthetic_match_diagnostic
-from pipeline.tracker import RugbyPlayerTracker
+from pipeline.tracker import RugbyPlayerTracker, detect_compute_device
+from pipeline.veo_resolver import resolve_video_source
 from shared.constants import CELERY_ANALYZE_MATCH_TASK, MatchStatus
 from shared.contracts import DiagnosticMetricsPayload
 
@@ -46,75 +51,103 @@ celery_app.conf.update(
 
 
 def _should_use_synthetic_pipeline(video_url: str, is_demo: bool) -> bool:
-    """Determine if match should use synthetic panoramic homography simulation."""
+    """Return True only when explicit demo/mock mode is requested."""
     if is_demo:
         return True
     lowered = (video_url or "").strip().lower()
     if not lowered or "mock" in lowered or "demo" in lowered:
         return True
-    # If local file path is given, check if it actually exists on disk
     if not lowered.startswith(("http://", "https://", "rtsp://")):
         return not Path(video_url).exists()
     return False
 
 
 def _run_real_video_cv_pipeline(match_id: str, video_url: str) -> DiagnosticMetricsPayload:
-    """Execute full FFmpeg 5 FPS -> YOLOv11 + ByteTrack -> OpenCV 2D Homography -> Metrics pipeline."""
+    """
+    Execute real Veo / MP4 Computer Vision pipeline:
+    1) Resolve Veo sharing link (`app.veo.co/matches/<slug>/#t=12:02`) -> direct CloudFront MP4 + timestamp window
+    2) Extract 5 FPS frames via FFmpeg HTTP Range seek & filter dead time
+    3) Track players with YOLOv11 + ByteTrack + K-Means jersey separation
+    4) Project onto 100m x 70m pitch via OpenCV Homography & compute breaches (>5m) + realignment speed
+    """
     temp_dir: Path | None = None
     try:
+        device = detect_compute_device()
+        on_cpu = device == "cpu"
+
         update_match_progress(
             match_id,
             status=MatchStatus.PROCESSING,
-            progress_pct=20,
-            stage=f"Extraction FFmpeg ({settings.cv_sample_fps} FPS) & filtrage des temps morts...",
+            progress_pct=18,
+            stage="Résolution du flux vidéo Veo / MP4 & repérage du timestamp...",
         )
+        resolved = resolve_video_source(
+            video_url,
+            clip_window_sec=28.0 if on_cpu else 60.0,
+            on_cpu=on_cpu,
+        )
+
+        enriched_title: str | None = None
+        if resolved.match_title:
+            if resolved.start_timestamp_sec is not None:
+                ts_lbl = format_match_timestamp(resolved.start_timestamp_sec)
+                enriched_title = f"Veo — {resolved.match_title} (Séquence {ts_lbl})"
+            else:
+                enriched_title = f"Veo — {resolved.match_title}"
+
+        seg_desc = (
+            f"séquence dès {format_match_timestamp(resolved.start_timestamp_sec)}"
+            if resolved.start_timestamp_sec is not None
+            else f"{len(resolved.segments)} fenêtres tactiques"
+        )
+        update_match_progress(
+            match_id,
+            status=MatchStatus.PROCESSING,
+            progress_pct=26,
+            stage=f"Extraction FFmpeg {settings.cv_sample_fps} FPS ({seg_desc})...",
+            resolved_title=enriched_title,
+        )
+
         prep = extract_and_filter_frames(
-            video_source=video_url,
+            video_source=resolved.stream_url,
             match_id=match_id,
             sample_fps=settings.cv_sample_fps,
             width=settings.cv_frame_width,
             height=settings.cv_frame_height,
+            segments=resolved.segments,
         )
         temp_dir = prep.temp_dir
 
         update_match_progress(
             match_id,
             status=MatchStatus.PROCESSING,
-            progress_pct=50,
-            stage="Détection & tracking joueurs YOLOv11 + ByteTrack...",
+            progress_pct=36,
+            stage=f"Tracking YOLOv11 + ByteTrack sur {len(prep.active_frames)} frames ({device.upper()})...",
         )
         tracker = RugbyPlayerTracker(model_name=settings.yolo_model_name)
-        tracked_frames = tracker.track_frames(prep.active_frames)
+
+        def _on_track_progress(done: int, total: int, ts_str: str) -> None:
+            pct = 36 + int(round((done / max(1, total)) * 38))
+            update_match_progress(
+                match_id,
+                status=MatchStatus.PROCESSING,
+                progress_pct=min(75, pct),
+                stage=f"Tracking YOLOv11 + ByteTrack ({done}/{total} frames • {ts_str})...",
+            )
+
+        tracked_frames = tracker.track_frames(
+            prep.active_frames,
+            progress_callback=_on_track_progress,
+        )
 
         update_match_progress(
             match_id,
             status=MatchStatus.PROCESSING,
-            progress_pct=72,
-            stage="Projection homographique 2D (100m x 70m) & calcul des brèches > 5m...",
+            progress_pct=78,
+            stage="Projection homographique 2D (100m × 70m) & calcul des brèches > 5m...",
         )
         homography = PitchHomography()
         projected_2d = project_tracked_sequence(tracked_frames, homography)
-
-        # If a real short test clip had too few players (< 4 detections), enrich with synthetic diagnostic
-        has_enough_players = any(len(f.players) >= 6 for f in projected_2d)
-        if not has_enough_players:
-            logger.info(
-                "Video clip %s contained < 6 simultaneous players; augmenting tactical report with panoramic baseline.",
-                video_url,
-            )
-            sim_diag = generate_synthetic_match_diagnostic(
-                match_id=match_id,
-                seed_key=video_url,
-                sample_fps=settings.cv_sample_fps,
-            )
-            return sim_diag.model_copy(
-                update={
-                    "pipeline_mode": "real_cv_yolo11",
-                    "device_used": tracker.device,
-                    "sampled_frames_count": len(prep.active_frames),
-                    "effective_play_duration_sec": max(prep.effective_play_duration_sec, 30),
-                }
-            )
 
         return compute_tactical_metrics(
             match_id=match_id,
@@ -153,48 +186,38 @@ def analyze_match_task(
         title, opponent = update_match_progress(
             match_id,
             status=MatchStatus.PROCESSING,
-            progress_pct=15,
+            progress_pct=12,
             stage="Initialisation du pipeline Computer Vision 5 FPS...",
         )
 
-        use_synthetic = _should_use_synthetic_pipeline(video_url, is_demo)
-        if not use_synthetic:
-            try:
-                diagnostic = _run_real_video_cv_pipeline(match_id, video_url)
-            except Exception as cv_exc:
-                logger.warning(
-                    "Direct stream decode failed for '%s' (%s) — falling back to panoramic homography simulator.",
-                    video_url,
-                    cv_exc,
-                )
-                use_synthetic = True
-
-        if use_synthetic:
+        if _should_use_synthetic_pipeline(video_url, is_demo):
             update_match_progress(
                 match_id,
                 status=MatchStatus.PROCESSING,
-                progress_pct=35,
-                stage="Échantillonnage 5 FPS & tracking panoramique 180°...",
+                progress_pct=38,
+                stage="Simulation panoramique 180° (5 FPS)...",
             )
-            time.sleep(0.35)
+            time.sleep(0.3)
 
             update_match_progress(
                 match_id,
                 status=MatchStatus.PROCESSING,
-                progress_pct=65,
-                stage="Projection homographique 2D (100m x 70m) & détection des brèches > 5m...",
+                progress_pct=68,
+                stage="Projection homographique 2D (100m × 70m) & détection des brèches > 5m...",
             )
             diagnostic = generate_synthetic_match_diagnostic(
                 match_id=match_id,
                 seed_key=f"{title}:{opponent}:{video_url}",
                 sample_fps=settings.cv_sample_fps,
             )
-            time.sleep(0.3)
+            time.sleep(0.25)
+        else:
+            diagnostic = _run_real_video_cv_pipeline(match_id, video_url)
 
         update_match_progress(
             match_id,
             status=MatchStatus.PROCESSING,
-            progress_pct=86,
+            progress_pct=88,
             stage="Prescription IA des 3 fiches d'ateliers pour la séance du mardi...",
         )
         prescription = generate_training_prescription(diagnostic)
@@ -208,6 +231,7 @@ def analyze_match_task(
         return {
             "match_id": match_id,
             "status": MatchStatus.COMPLETED.value,
+            "pipeline_mode": diagnostic.pipeline_mode,
             "critical_gaps_count": diagnostic.metrics.defensive_line.critical_gaps_count,
             "avg_realignment_sec": diagnostic.metrics.realignment_speed.avg_realignment_sec,
             "drills_generated": len(prescription.prescribed_drills),
@@ -220,7 +244,7 @@ def analyze_match_task(
                 match_id,
                 status=MatchStatus.FAILED,
                 progress_pct=100,
-                stage="Erreur lors de l'analyse vidéo",
+                stage="Échec de lecture du flux vidéo",
                 error_message=str(exc),
             )
         except Exception:
