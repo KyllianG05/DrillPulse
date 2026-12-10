@@ -62,7 +62,12 @@ def _should_use_synthetic_pipeline(video_url: str, is_demo: bool) -> bool:
     return False
 
 
-def _run_real_video_cv_pipeline(match_id: str, video_url: str) -> DiagnosticMetricsPayload:
+def _run_real_video_cv_pipeline(
+    match_id: str,
+    video_url: str,
+    clip_duration_sec: int = 30,
+    defense_side: str = "auto",
+) -> DiagnosticMetricsPayload:
     """
     Execute real Veo / MP4 Computer Vision pipeline:
     1) Resolve Veo sharing link (`app.veo.co/matches/<slug>/#t=12:02`) -> direct CloudFront MP4 + timestamp window
@@ -74,6 +79,7 @@ def _run_real_video_cv_pipeline(match_id: str, video_url: str) -> DiagnosticMetr
     try:
         device = detect_compute_device()
         on_cpu = device == "cpu"
+        window_sec = float(max(15, min(180, clip_duration_sec)))
 
         update_match_progress(
             match_id,
@@ -83,7 +89,7 @@ def _run_real_video_cv_pipeline(match_id: str, video_url: str) -> DiagnosticMetr
         )
         resolved = resolve_video_source(
             video_url,
-            clip_window_sec=28.0 if on_cpu else 60.0,
+            clip_window_sec=window_sec,
             on_cpu=on_cpu,
         )
 
@@ -91,12 +97,12 @@ def _run_real_video_cv_pipeline(match_id: str, video_url: str) -> DiagnosticMetr
         if resolved.match_title:
             if resolved.start_timestamp_sec is not None:
                 ts_lbl = format_match_timestamp(resolved.start_timestamp_sec)
-                enriched_title = f"Veo — {resolved.match_title} (Séquence {ts_lbl})"
+                enriched_title = f"Veo — {resolved.match_title} (dès {ts_lbl} • {int(window_sec)}s)"
             else:
                 enriched_title = f"Veo — {resolved.match_title}"
 
         seg_desc = (
-            f"séquence dès {format_match_timestamp(resolved.start_timestamp_sec)}"
+            f"séquence {int(window_sec)}s dès {format_match_timestamp(resolved.start_timestamp_sec)}"
             if resolved.start_timestamp_sec is not None
             else f"{len(resolved.segments)} fenêtres tactiques"
         )
@@ -124,7 +130,10 @@ def _run_real_video_cv_pipeline(match_id: str, video_url: str) -> DiagnosticMetr
             progress_pct=36,
             stage=f"Tracking YOLOv11 + ByteTrack sur {len(prep.active_frames)} frames ({device.upper()})...",
         )
-        tracker = RugbyPlayerTracker(model_name=settings.yolo_model_name)
+        tracker = RugbyPlayerTracker(
+            model_name=settings.yolo_model_name,
+            defense_side=defense_side,
+        )
 
         def _on_track_progress(done: int, total: int, ts_str: str) -> None:
             pct = 36 + int(round((done / max(1, total)) * 38))
@@ -144,7 +153,7 @@ def _run_real_video_cv_pipeline(match_id: str, video_url: str) -> DiagnosticMetr
             match_id,
             status=MatchStatus.PROCESSING,
             progress_pct=78,
-            stage="Projection homographique 2D (100m × 70m) & calcul des brèches > 5m...",
+            stage="Projection homographique 2D (100m × 70m) & annotations vidéo...",
         )
         homography = PitchHomography()
         projected_2d = project_tracked_sequence(tracked_frames, homography)
@@ -174,13 +183,17 @@ def analyze_match_task(
     match_id: str,
     video_url: str,
     is_demo: bool = False,
+    clip_duration_sec: int = 30,
+    defense_side: str = "auto",
 ) -> dict[str, Any]:
     """Asynchronous Celery task executing CV diagnostic + 3 training drills prescription."""
     logger.info(
-        "Starting analyze_match_task(match_id=%s, video_url=%s, is_demo=%s)",
+        "Starting analyze_match_task(match_id=%s, video_url=%s, is_demo=%s, clip=%ds, side=%s)",
         match_id,
         video_url,
         is_demo,
+        clip_duration_sec,
+        defense_side,
     )
     try:
         title, opponent = update_match_progress(
@@ -212,7 +225,12 @@ def analyze_match_task(
             )
             time.sleep(0.25)
         else:
-            diagnostic = _run_real_video_cv_pipeline(match_id, video_url)
+            diagnostic = _run_real_video_cv_pipeline(
+                match_id,
+                video_url,
+                clip_duration_sec=clip_duration_sec,
+                defense_side=defense_side,
+            )
 
         update_match_progress(
             match_id,

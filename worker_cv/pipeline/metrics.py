@@ -1,14 +1,17 @@
-"""Geometric rugby defensive curtain spacing, desync dog-leg, and collective realignment metrics."""
+"""Geometric rugby defensive curtain spacing, desync dog-leg, collective realignment metrics & annotated video overlays."""
 
 from __future__ import annotations
 
+import base64
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Literal
 
+import cv2
 import numpy as np
 
 from pipeline.homography import PitchHomography, classify_pitch_zone
-from pipeline.tracker import FrameTrackDetections
+from pipeline.tracker import FrameTrackDetections, TrackedPersonPixel
 from shared.constants import (
     DEFAULT_DESYNC_THRESHOLD_M,
     DEFAULT_GAP_THRESHOLD_M,
@@ -41,6 +44,8 @@ class ProjectedFrame2D:
     ball_xy: tuple[float, float]
     ruck_xy: tuple[float, float]
     players: list[PlayerNode2D]
+    raw_pixels: dict[tuple[str, int], TrackedPersonPixel] | None = None
+    frame_path: Path | None = None
 
 
 def project_tracked_sequence(
@@ -57,10 +62,12 @@ def project_tracked_sequence(
         ruck_xy = (round(float(anchor_xy[1, 0]), 2), round(float(anchor_xy[1, 1]), 2))
 
         player_nodes: list[PlayerNode2D] = []
+        raw_map: dict[tuple[str, int], TrackedPersonPixel] = {}
         if frame.players:
             uv_list = [(p.foot_u, p.foot_v) for p in frame.players]
             xy_arr = homography.pixels_to_meters(uv_list)
             for p_raw, (x_m, y_m) in zip(frame.players, xy_arr):
+                raw_map[(p_raw.team, p_raw.jersey_number)] = p_raw
                 player_nodes.append(
                     PlayerNode2D(
                         track_id=p_raw.track_id,
@@ -82,37 +89,132 @@ def project_tracked_sequence(
                 ball_xy=ball_xy,
                 ruck_xy=ruck_xy,
                 players=player_nodes,
+                raw_pixels=raw_map,
+                frame_path=frame.frame_path,
             )
         )
 
     return projected_frames
 
 
+def _render_annotated_frame_data_url(
+    p_frame: ProjectedFrame2D,
+    players: list[PlayerNode2D],
+    breaches: list[BreachZone2D],
+) -> str | None:
+    """Draw YOLOv11 player bounding boxes & defensive breach lines onto the real Veo frame."""
+    if p_frame.frame_path is None or not p_frame.frame_path.is_file() or not p_frame.raw_pixels:
+        return None
+
+    img = cv2.imread(str(p_frame.frame_path))
+    if img is None:
+        return None
+
+    # Draw breach connectors directly on the grass between the two separated defenders' feet
+    for b in breaches:
+        left_px = p_frame.raw_pixels.get(("defense", b.left_defender_number))
+        right_px = p_frame.raw_pixels.get(("defense", b.right_defender_number))
+        if left_px and right_px:
+            pt1 = (int(round(left_px.foot_u)), int(round(left_px.foot_v)))
+            pt2 = (int(round(right_px.foot_u)), int(round(right_px.foot_v)))
+            cv2.line(img, pt1, pt2, (60, 60, 245), 3, cv2.LINE_AA)
+            mx = (pt1[0] + pt2[0]) // 2
+            my = (pt1[1] + pt2[1]) // 2
+            lbl = f"{b.gap_meters:.1f}m"
+            cv2.rectangle(img, (mx - 34, my - 15), (mx + 34, my + 11), (20, 15, 95), -1)
+            cv2.rectangle(img, (mx - 34, my - 15), (mx + 34, my + 11), (75, 75, 250), 2)
+            cv2.putText(
+                img,
+                lbl,
+                (mx - 26, my + 4),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.55,
+                (235, 235, 255),
+                2,
+                cv2.LINE_AA,
+            )
+
+    # Draw first-curtain polyline across connected defenders on the real video frame
+    curtain_nodes = sorted(
+        [p for p in players if p.team == "defense" and p.in_first_curtain],
+        key=lambda p: p.y,
+    )
+    for idx in range(len(curtain_nodes) - 1):
+        n1, n2 = curtain_nodes[idx], curtain_nodes[idx + 1]
+        if float(np.hypot(n2.x - n1.x, n2.y - n1.y)) <= 14.5:
+            r1 = p_frame.raw_pixels.get(("defense", n1.jersey_number))
+            r2 = p_frame.raw_pixels.get(("defense", n2.jersey_number))
+            if r1 and r2:
+                cv2.line(
+                    img,
+                    (int(round(r1.foot_u)), int(round(r1.foot_v))),
+                    (int(round(r2.foot_u)), int(round(r2.foot_v))),
+                    (94, 197, 34),
+                    2,
+                    cv2.LINE_AA,
+                )
+
+    # Draw YOLOv11 bounding boxes & ID tags
+    for node in players:
+        raw = p_frame.raw_pixels.get((node.team, node.jersey_number))
+        if raw is None or raw.bbox_xyxy is None:
+            continue
+        x1, y1, x2, y2 = [int(round(v)) for v in raw.bbox_xyxy]
+        if node.team == "attack":
+            color_bgr = (248, 189, 56)  # Sky blue
+            tag = f"A{node.jersey_number}"
+        elif node.is_breach_edge:
+            color_bgr = (68, 68, 239)   # Coral red
+            tag = f"D{node.jersey_number}"
+        elif node.is_desync:
+            color_bgr = (11, 158, 245)  # Amber
+            tag = f"D{node.jersey_number}"
+        else:
+            color_bgr = (94, 197, 34)   # Emerald
+            tag = f"D{node.jersey_number}"
+
+        cv2.rectangle(img, (x1, y1), (x2, y2), color_bgr, 2)
+        cv2.rectangle(img, (x1, max(0, y1 - 18)), (x1 + 34, y1), color_bgr, -1)
+        cv2.putText(
+            img,
+            tag,
+            (x1 + 3, max(13, y1 - 4)),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.44,
+            (15, 20, 15),
+            1,
+            cv2.LINE_AA,
+        )
+
+    resized = cv2.resize(img, (640, 360), interpolation=cv2.INTER_AREA)
+    ok, encoded = cv2.imencode(".jpg", resized, [int(cv2.IMWRITE_JPEG_QUALITY), 72])
+    if not ok:
+        return None
+    b64_str = base64.b64encode(encoded.tobytes()).decode("ascii")
+    return f"data:image/jpeg;base64,{b64_str}"
+
+
 def _analyze_single_frame_curtain(
     p_frame: ProjectedFrame2D,
     gap_threshold_m: float,
     desync_threshold_m: float,
-) -> tuple[float, list[float], list[BreachZone2D], list[PlayerNode2D], int]:
+) -> tuple[float, list[float], list[BreachZone2D], list[PlayerNode2D], int, int]:
     """
-    Evaluate first-curtain defensive alignment on one frame:
-    - Separate first curtain from backfield pendulum (> 9.5m behind defensive median X)
-    - Sort laterally along Y in [0, 70]
-    - Measure adjacent Euclidean distances (> gap_threshold_m => critical breach)
-    - Measure longitudinal offset from median line (> desync_threshold_m => dog-leg rush/lag)
+    Evaluate first-curtain defensive alignment on one frame.
+    Returns (median_line_x, spacings, breaches, all_players, aligned_count, curtain_count).
     """
     defenders = [p for p in p_frame.players if p.team == "defense"]
     attackers = [p for p in p_frame.players if p.team == "attack"]
 
     if len(defenders) < 3:
-        return 35.0, [], [], p_frame.players, 0
+        return 45.0, [], [], p_frame.players, len(defenders), len(defenders)
 
-    # Identify main defensive curtain cluster via median X
     rough_median_x = float(np.median([d.x for d in defenders]))
 
     first_curtain: list[PlayerNode2D] = []
     backfield: list[PlayerNode2D] = []
     for d in defenders:
-        if abs(d.x - rough_median_x) <= 6.0:
+        if abs(d.x - rough_median_x) <= 6.5:
             first_curtain.append(d)
         else:
             backfield.append(d.model_copy(update={"in_first_curtain": False}))
@@ -130,16 +232,34 @@ def _analyze_single_frame_curtain(
     median_line_x = round(float(np.median([d.x for d in first_curtain])), 2)
     curtain_sorted_y = sorted(first_curtain, key=lambda d: d.y)
 
+    # Filter out deep outliers > 6.5m before measuring adjacent curtain breaches
+    filtered_curtain: list[PlayerNode2D] = []
+    for d in curtain_sorted_y:
+        offset_x = round(d.x - median_line_x, 2)
+        if abs(offset_x) > 6.5 and len(curtain_sorted_y) > 3:
+            backfield.append(
+                d.model_copy(
+                    update={
+                        "in_first_curtain": False,
+                        "is_breach_edge": False,
+                        "is_desync": False,
+                        "line_offset_m": offset_x,
+                    }
+                )
+            )
+        else:
+            filtered_curtain.append(d)
+
     breach_member_ids: set[int] = set()
     spacings: list[float] = []
     breaches: list[BreachZone2D] = []
 
-    for idx in range(len(curtain_sorted_y) - 1):
-        left_d = curtain_sorted_y[idx]
-        right_d = curtain_sorted_y[idx + 1]
+    for idx in range(len(filtered_curtain) - 1):
+        left_d = filtered_curtain[idx]
+        right_d = filtered_curtain[idx + 1]
         dist = float(np.hypot(right_d.x - left_d.x, right_d.y - left_d.y))
-        # Adjacent intervals > 14.5m represent an unpopulated far blindside/openside wing, not an internal curtain interval
         if dist > 14.5:
+            # Disconnected far wing across empty open field, not a single curtain interval
             continue
         spacings.append(dist)
         if dist > gap_threshold_m:
@@ -152,6 +272,8 @@ def _analyze_single_frame_curtain(
                     left_defender_number=left_d.jersey_number,
                     right_defender_number=right_d.jersey_number,
                     x_center=mid_x,
+                    left_x=round(left_d.x, 2),
+                    right_x=round(right_d.x, 2),
                     y_start=round(left_d.y, 2),
                     y_end=round(right_d.y, 2),
                     gap_meters=round(dist, 2),
@@ -161,20 +283,8 @@ def _analyze_single_frame_curtain(
 
     enriched_curtain: list[PlayerNode2D] = []
     aligned_within_tolerance = 0
-    for d in curtain_sorted_y:
+    for d in filtered_curtain:
         offset_x = round(d.x - median_line_x, 2)
-        if abs(offset_x) > 6.5:
-            backfield.append(
-                d.model_copy(
-                    update={
-                        "in_first_curtain": False,
-                        "is_breach_edge": False,
-                        "is_desync": False,
-                        "line_offset_m": offset_x,
-                    }
-                )
-            )
-            continue
         is_desync = abs(offset_x) > desync_threshold_m
         if not is_desync:
             aligned_within_tolerance += 1
@@ -190,7 +300,14 @@ def _analyze_single_frame_curtain(
         )
 
     all_players = enriched_curtain + backfield + attackers
-    return median_line_x, spacings, breaches, all_players, aligned_within_tolerance
+    return (
+        median_line_x,
+        spacings,
+        breaches,
+        all_players,
+        aligned_within_tolerance,
+        len(enriched_curtain),
+    )
 
 
 def compute_tactical_metrics(
@@ -211,27 +328,35 @@ def compute_tactical_metrics(
 ) -> DiagnosticMetricsPayload:
     """
     Compute complete rugby defensive curtain & collective realignment diagnostic
-    from 2D metric trajectories, producing lightweight JSON + interactive pitch snapshots.
+    from 2D metric trajectories, including annotated real Veo video snapshots.
     """
     all_spacings: list[float] = []
-    gap_candidates: list[tuple[DefensiveGapEvent, PitchSnapshot2D]] = []
-    desync_candidates: list[tuple[DesyncRushEvent, PitchSnapshot2D]] = []
-    realignment_phases: list[tuple[SlowRealignmentPhase, PitchSnapshot2D | None]] = []
+    gap_candidates: list[tuple[DefensiveGapEvent, PitchSnapshot2D, ProjectedFrame2D]] = []
+    desync_candidates: list[tuple[DesyncRushEvent, PitchSnapshot2D, ProjectedFrame2D]] = []
+    realignment_phases: list[tuple[SlowRealignmentPhase, PitchSnapshot2D, ProjectedFrame2D]] = []
 
     active_fixation_start: ProjectedFrame2D | None = None
     active_fixation_worst_snapshot: tuple[ProjectedFrame2D, float, list[PlayerNode2D], list[BreachZone2D]] | None = None
     last_gap_bucket = -9999
     last_desync_bucket = -9999
 
-    if len(projected_frames) >= 2:
-        time_span = projected_frames[-1].match_second - projected_frames[0].match_second
-    else:
-        time_span = 0.0
+    time_span = (
+        projected_frames[-1].match_second - projected_frames[0].match_second
+        if len(projected_frames) >= 2
+        else 0.0
+    )
     gap_dedup_sec = 4 if time_span <= 120.0 else 12
     desync_dedup_sec = 5 if time_span <= 120.0 else 15
 
-    for p_frame in projected_frames:
-        median_x, spacings, breaches, enriched_players, aligned_count = _analyze_single_frame_curtain(
+    for idx_f, p_frame in enumerate(projected_frames):
+        (
+            median_x,
+            spacings,
+            breaches,
+            enriched_players,
+            aligned_count,
+            curtain_count,
+        ) = _analyze_single_frame_curtain(
             p_frame,
             gap_threshold_m=gap_threshold_m,
             desync_threshold_m=desync_threshold_m,
@@ -250,7 +375,9 @@ def compute_tactical_metrics(
                 match_second=sec_int,
                 gap_meters=worst_b.gap_meters,
                 zone=worst_b.zone_label,
-                defenders_involved=f"#{worst_b.left_defender_number} ↔ #{worst_b.right_defender_number}",
+                defenders_involved=f"D{worst_b.left_defender_number} ↔ D{worst_b.right_defender_number}"
+                if pipeline_mode == "real_cv_yolo11"
+                else f"#{worst_b.left_defender_number} ↔ #{worst_b.right_defender_number}",
                 snapshot_id=snap_id,
             )
             snapshot = PitchSnapshot2D(
@@ -260,8 +387,8 @@ def compute_tactical_metrics(
                 event_type="critical_gap",
                 headline=f"Brèche critique de {worst_b.gap_meters:.1f} m ({gap_event.defenders_involved})",
                 tactical_note=(
-                    f"Ouverture d'une porte de {worst_b.gap_meters:.1f} m entre #{worst_b.left_defender_number} "
-                    f"et #{worst_b.right_defender_number} dans la zone {worst_b.zone_label.replace('_', ' ')} "
+                    f"Ouverture d'une porte de {worst_b.gap_meters:.1f} m ({gap_event.defenders_involved}) "
+                    f"dans la zone {worst_b.zone_label.replace('_', ' ')} "
                     f"(seuil critique : {gap_threshold_m:.1f} m)."
                 ),
                 zone=worst_b.zone_label,
@@ -275,7 +402,7 @@ def compute_tactical_metrics(
                 players=enriched_players,
                 breaches=breaches,
             )
-            gap_candidates.append((gap_event, snapshot))
+            gap_candidates.append((gap_event, snapshot, p_frame))
 
         # 2. Track desynchronized rushes / dog-legs (> 1.5m offset)
         desync_defenders = [
@@ -288,15 +415,16 @@ def compute_tactical_metrics(
             direction: Literal["rush_ahead", "lag_behind"] = (
                 "rush_ahead" if worst_d.line_offset_m > 0 else "lag_behind"
             )
-            dir_fr = "Montée isolée en pointe" if direction == "rush_ahead" else "Retard d'alignement interne"
+            dir_fr = "Montée isolée en pointe" if direction == "rush_ahead" else "Retard d'alignement rideau"
             zone_d = classify_pitch_zone(worst_d.x, worst_d.y)
+            p_tag = f"D{worst_d.jersey_number}" if pipeline_mode == "real_cv_yolo11" else f"#{worst_d.jersey_number}"
 
             d_event = DesyncRushEvent(
                 timestamp=p_frame.timestamp_str,
                 match_second=sec_int,
                 offset_meters=round(abs(worst_d.line_offset_m), 2),
                 direction=direction,
-                defender_label=f"#{worst_d.jersey_number} ({worst_d.role})",
+                defender_label=f"{p_tag} ({worst_d.role})",
                 zone=zone_d,
                 snapshot_id=snap_id,
             )
@@ -305,11 +433,10 @@ def compute_tactical_metrics(
                 timestamp=p_frame.timestamp_str,
                 match_second=sec_int,
                 event_type="desync_rush",
-                headline=f"{dir_fr} ({worst_d.line_offset_m:+.1f} m) — #{worst_d.jersey_number}",
+                headline=f"{dir_fr} ({worst_d.line_offset_m:+.1f} m) — {p_tag}",
                 tactical_note=(
-                    f"Le joueur #{worst_d.jersey_number} ({worst_d.role}) présente un décalage longitudinal "
-                    f"de {worst_d.line_offset_m:+.1f} m par rapport à la ligne médiane ({median_x:.1f} m), "
-                    f"créant un escalier ('dog-leg') exploitable par passe à hauteur."
+                    f"Le défenseur {p_tag} ({worst_d.role}) présente un décalage longitudinal "
+                    f"de {worst_d.line_offset_m:+.1f} m par rapport à la ligne médiane ({median_x:.1f} m)."
                 ),
                 zone=zone_d,
                 ball_x=p_frame.ball_xy[0],
@@ -322,34 +449,38 @@ def compute_tactical_metrics(
                 players=enriched_players,
                 breaches=breaches,
             )
-            desync_candidates.append((d_event, d_snap))
+            desync_candidates.append((d_event, d_snap, p_frame))
 
-        # 3. Chronometer collective realignment speed after breakdown fixation
-        if p_frame.is_fixation_point:
+        # 3. Chronometer collective realignment speed (adapting to follow-cam visible defenders)
+        is_last_frame = idx_f == len(projected_frames) - 1
+        if p_frame.is_fixation_point and active_fixation_start is None:
             active_fixation_start = p_frame
             active_fixation_worst_snapshot = (p_frame, median_x, enriched_players, breaches)
         elif active_fixation_start is not None:
             elapsed = round(p_frame.match_second - active_fixation_start.match_second, 2)
             if elapsed > 15.0 or elapsed < 0.0:
-                # Discontinuous segment boundary
                 active_fixation_start = p_frame
                 active_fixation_worst_snapshot = (p_frame, median_x, enriched_players, breaches)
                 continue
-            # Save midpoint disordered state (~1.6s after ruck) for visual snapshot if phase proves slow
-            if 1.0 <= elapsed <= 2.8:
+
+            if 0.8 <= elapsed <= 2.8:
                 active_fixation_worst_snapshot = (p_frame, median_x, enriched_players, breaches)
 
+            required_aligned = min(
+                min_aligned_defenders,
+                max(3, int(round(curtain_count * 0.72))),
+            )
             max_frame_gap = max(spacings) if spacings else 0.0
             is_reformed = (
-                aligned_count >= min_aligned_defenders and max_frame_gap <= (gap_threshold_m + 0.4)
+                aligned_count >= required_aligned and max_frame_gap <= (gap_threshold_m + 0.8)
             )
-            if elapsed >= 0.6 and (is_reformed or elapsed >= 8.4):
+
+            if (elapsed >= 0.8 and (is_reformed or elapsed >= 6.8)) or (is_last_frame and elapsed >= 1.2):
                 fix_sec = int(round(active_fixation_start.match_second))
                 snap_id = f"snap-realign-{fix_sec}"
                 zone_r = classify_pitch_zone(
                     active_fixation_start.ruck_xy[0], active_fixation_start.ruck_xy[1]
                 )
-
                 snap_source = active_fixation_worst_snapshot or (
                     p_frame,
                     median_x,
@@ -362,7 +493,7 @@ def compute_tactical_metrics(
                     timestamp=active_fixation_start.timestamp_str,
                     match_second=fix_sec,
                     duration_sec=elapsed,
-                    aligned_defenders_count=max(aligned_count, min_aligned_defenders),
+                    aligned_defenders_count=max(aligned_count, required_aligned),
                     context=active_fixation_start.phase_context,
                     zone=zone_r,
                     snapshot_id=snap_id,
@@ -372,11 +503,10 @@ def compute_tactical_metrics(
                     timestamp=active_fixation_start.timestamp_str,
                     match_second=fix_sec,
                     event_type="slow_realignment",
-                    headline=f"Replacement collectif lent : {elapsed:.1f} s (cible {realignment_benchmark_sec:.1f} s)",
+                    headline=f"Replacement collectif : {elapsed:.1f} s (cible {realignment_benchmark_sec:.1f} s)",
                     tactical_note=(
-                        f"Après point de fixation ({active_fixation_start.phase_context.replace('_', ' ')}), "
-                        f"le rideau met {elapsed:.1f} s pour réaligner {min_aligned_defenders}+ défenseurs "
-                        f"(+{max(0.0, elapsed - realignment_benchmark_sec):.1f} s au-dessus du standard)."
+                        f"Temps mesuré pour réaligner le rideau visible ({max(aligned_count, required_aligned)} défenseurs) : "
+                        f"{elapsed:.1f} s contre {realignment_benchmark_sec:.1f} s attendus."
                     ),
                     zone=zone_r,
                     ball_x=sf.ball_xy[0],
@@ -389,14 +519,17 @@ def compute_tactical_metrics(
                     players=splayers,
                     breaches=sbreaches,
                 )
-                realignment_phases.append((r_phase, r_snap))
-                active_fixation_start = None
-                active_fixation_worst_snapshot = None
+                realignment_phases.append((r_phase, r_snap, sf))
+                active_fixation_start = p_frame if p_frame.is_fixation_point else None
+                active_fixation_worst_snapshot = (
+                    (p_frame, median_x, enriched_players, breaches)
+                    if active_fixation_start is not None
+                    else None
+                )
 
     avg_spacing = round(float(np.mean(all_spacings)), 2) if all_spacings else 4.2
     max_gap = round(float(np.max(all_spacings)), 2) if all_spacings else 5.0
 
-    # Sort events by severity for diagnostic report
     gap_candidates_sorted = sorted(gap_candidates, key=lambda item: item[0].gap_meters, reverse=True)
     desync_sorted = sorted(desync_candidates, key=lambda item: item[0].offset_meters, reverse=True)
     realign_sorted = sorted(realignment_phases, key=lambda item: item[0].duration_sec, reverse=True)
@@ -409,45 +542,51 @@ def compute_tactical_metrics(
             1 for item in realignment_phases if item[0].duration_sec > realignment_benchmark_sec
         )
     else:
-        avg_realign = 4.6
+        avg_realign = 3.8
         slow_count = 0
 
-    # Select up to 6 rich interactive snapshots covering worst gaps, slowest realignments, and desync rushes
-    selected_snapshots: list[PitchSnapshot2D] = []
+    selected_pairs: list[tuple[PitchSnapshot2D, ProjectedFrame2D]] = []
     seen_ids: set[str] = set()
 
-    for _, snap in gap_candidates_sorted[:3]:
+    for _, snap, pf in gap_candidates_sorted[:3]:
         if snap.snapshot_id not in seen_ids:
-            selected_snapshots.append(snap)
+            selected_pairs.append((snap, pf))
             seen_ids.add(snap.snapshot_id)
 
-    for phase, snap in realign_sorted[:2]:
-        if snap is not None and phase.duration_sec > realignment_benchmark_sec and snap.snapshot_id not in seen_ids:
-            selected_snapshots.append(snap)
+    for _, snap, pf in realign_sorted[:2]:
+        if snap.snapshot_id not in seen_ids:
+            selected_pairs.append((snap, pf))
             seen_ids.add(snap.snapshot_id)
 
-    for _, snap in desync_sorted[:2]:
-        if len(selected_snapshots) < 6 and snap.snapshot_id not in seen_ids:
-            selected_snapshots.append(snap)
+    for _, snap, pf in desync_sorted[:2]:
+        if len(selected_pairs) < 6 and snap.snapshot_id not in seen_ids:
+            selected_pairs.append((snap, pf))
             seen_ids.add(snap.snapshot_id)
+
+    # Render annotated real video JPEG thumbnails for the selected snapshots before temp cleanup
+    selected_snapshots: list[PitchSnapshot2D] = []
+    for snap, pf in selected_pairs:
+        annotated_url = _render_annotated_frame_data_url(pf, snap.players, snap.breaches)
+        if annotated_url:
+            snap = snap.model_copy(update={"frame_jpeg_data_url": annotated_url})
+        selected_snapshots.append(snap)
 
     selected_snapshots.sort(key=lambda s: s.match_second)
     valid_snap_ids = {s.snapshot_id for s in selected_snapshots}
 
     worst_gaps = [
         ev if ev.snapshot_id in valid_snap_ids else ev.model_copy(update={"snapshot_id": ""})
-        for ev, _ in gap_candidates_sorted[:6]
+        for ev, _, _ in gap_candidates_sorted[:6]
     ]
     top_desync = [
         ev if ev.snapshot_id in valid_snap_ids else ev.model_copy(update={"snapshot_id": ""})
-        for ev, _ in desync_sorted[:5]
+        for ev, _, _ in desync_sorted[:5]
     ]
     slowest_phases = [
         ev if ev.snapshot_id in valid_snap_ids else ev.model_copy(update={"snapshot_id": ""})
-        for ev, _ in realign_sorted[:5]
+        for ev, _, _ in realign_sorted[:5]
     ]
 
-    # Compute 0-100 defensive integrity score
     gap_penalty = min(32, len(gap_candidates) * 2)
     realign_penalty = int(round(max(0.0, avg_realign - realignment_benchmark_sec) * 11.0))
     desync_penalty = min(16, int(round(len(desync_candidates) * 1.3)))

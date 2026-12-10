@@ -22,6 +22,8 @@ export interface BreachZone2D {
   left_defender_number: number;
   right_defender_number: number;
   x_center: number;
+  left_x?: number | null;
+  right_x?: number | null;
   y_start: number;
   y_end: number;
   gap_meters: number;
@@ -45,6 +47,7 @@ export interface PitchSnapshot2D {
   severity_unit: string;
   players: PlayerNode2D[];
   breaches: BreachZone2D[];
+  frame_jpeg_data_url?: string | null;
 }
 
 export interface DefensiveGapEvent {

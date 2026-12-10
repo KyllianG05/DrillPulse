@@ -44,6 +44,10 @@ RUGBY_ROLES_15: dict[int, str] = {
     15: "Arrière",
 }
 
+YOLO11N_RELEASE_URL = (
+    "https://github.com/ultralytics/assets/releases/download/v8.3.0/yolo11n.pt"
+)
+
 
 @dataclass
 class TrackedPersonPixel:
@@ -56,6 +60,7 @@ class TrackedPersonPixel:
     foot_u: float
     foot_v: float
     confidence: float
+    bbox_xyxy: tuple[float, float, float, float] | None = None
 
 
 @dataclass
@@ -70,6 +75,7 @@ class FrameTrackDetections:
     ball_uv: tuple[float, float]
     ruck_uv: tuple[float, float]
     players: list[TrackedPersonPixel]
+    frame_path: Path | None = None
 
 
 def detect_compute_device() -> str:
@@ -102,9 +108,19 @@ def _extract_torso_lab_color(frame_bgr: np.ndarray, bbox_xyxy: np.ndarray) -> np
     return np.mean(lab.reshape(-1, 3), axis=0).astype(np.float32)
 
 
-YOLO11N_RELEASE_URL = (
-    "https://github.com/ultralytics/assets/releases/download/v8.3.0/yolo11n.pt"
-)
+def _spatial_role_label(foot_v: float, h_img: int, team: Literal["defense", "attack"]) -> str:
+    """Assign truthful spatial pitch channel role when shirt OCR is unavailable on wide shots."""
+    prefix = "Rideau" if team == "defense" else "Ligne Att."
+    ratio = foot_v / max(1.0, float(h_img))
+    if ratio < 0.44:
+        return f"{prefix} Couloir Gauche"
+    if ratio < 0.54:
+        return f"{prefix} Centre-Gauche"
+    if ratio < 0.68:
+        return f"{prefix} Axe Central"
+    if ratio < 0.82:
+        return f"{prefix} Centre-Droit"
+    return f"{prefix} Couloir Droit"
 
 
 def _ensure_yolo_weights(requested_name: str) -> str:
@@ -155,10 +171,12 @@ class RugbyPlayerTracker:
         model_name: str = "yolo11n.pt",
         conf_threshold: float = 0.16,
         imgsz: int = 960,
+        defense_side: str = "auto",
     ) -> None:
         self.model_name = model_name
         self.conf_threshold = conf_threshold
         self.imgsz = imgsz
+        self.defense_side = defense_side
         self.device = detect_compute_device()
         self._model: Any = None
 
@@ -182,13 +200,16 @@ class RugbyPlayerTracker:
         total_frames = len(sampled_frames)
         prev_sec = -999.0
 
+        # Keep stable jersey color centroid assignment across consecutive frames
+        locked_def_lab: np.ndarray | None = None
+
         for idx, s_frame in enumerate(sampled_frames):
             frame_bgr = cv2.imread(str(s_frame.file_path))
             if frame_bgr is None:
                 continue
 
-            h_img = frame_bgr.shape[0]
-            min_pitch_foot_v = 0.34 * float(h_img)  # Exclude spectators in elevated stands above far touchline
+            h_img, w_img = frame_bgr.shape[:2]
+            min_pitch_foot_v = 0.35 * float(h_img)  # Exclude spectators in elevated stands
 
             results = model.track(
                 source=frame_bgr,
@@ -212,8 +233,12 @@ class RugbyPlayerTracker:
                     else np.arange(1, len(xyxy_arr) + 1)
                 )
                 for tid, bbox, conf in zip(ids, xyxy_arr, confs):
-                    # Filter grandstand spectators above far touchline
-                    if float(bbox[3]) < min_pitch_foot_v:
+                    foot_u = 0.5 * float(bbox[0] + bbox[2])
+                    foot_v = float(bbox[3])
+                    # Exclude grandstand spectators and extreme corner water-carriers/subs standing off-field
+                    if foot_v < min_pitch_foot_v:
+                        continue
+                    if foot_v > 0.96 * h_img and (foot_u < 0.12 * w_img or foot_u > 0.88 * w_img):
                         continue
                     color_vec = _extract_torso_lab_color(frame_bgr, bbox)
                     raw_boxes.append((int(tid), bbox, float(conf), color_vec))
@@ -227,9 +252,32 @@ class RugbyPlayerTracker:
 
                 c0_u = [0.5 * (raw_boxes[i][1][0] + raw_boxes[i][1][2]) for i in range(len(raw_boxes)) if labels[i] == 0]
                 c1_u = [0.5 * (raw_boxes[i][1][0] + raw_boxes[i][1][2]) for i in range(len(raw_boxes)) if labels[i] == 1]
-                def_cluster = 0 if (np.median(c0_u) if c0_u else 0) <= (np.median(c1_u) if c1_u else 9999) else 1
+                c0_med = float(np.median(c0_u)) if c0_u else 0.0
+                c1_med = float(np.median(c1_u)) if c1_u else 9999.0
 
-                # Sort detections from far touchline to near touchline so jersey numbers 1..15 stay spatially coherent
+                if locked_def_lab is not None:
+                    d0 = float(np.linalg.norm(centers[0] - locked_def_lab))
+                    d1 = float(np.linalg.norm(centers[1] - locked_def_lab))
+                    def_cluster = 0 if d0 <= d1 else 1
+                elif self.defense_side == "right":
+                    def_cluster = 0 if c0_med >= c1_med else 1
+                    locked_def_lab = centers[def_cluster].copy()
+                elif self.defense_side == "left":
+                    def_cluster = 0 if c0_med <= c1_med else 1
+                    locked_def_lab = centers[def_cluster].copy()
+                else:
+                    # Auto: pick the cluster displaying broader lateral defensive curtain line (larger count / tighter X alignment)
+                    c0_spread_u = float(np.std(c0_u)) if len(c0_u) >= 3 else 999.0
+                    c1_spread_u = float(np.std(c1_u)) if len(c1_u) >= 3 else 999.0
+                    if len(c1_u) >= len(c0_u) + 2 and c1_spread_u < c0_spread_u:
+                        def_cluster = 1
+                    elif len(c0_u) >= len(c1_u) + 2 and c0_spread_u < c1_spread_u:
+                        def_cluster = 0
+                    else:
+                        def_cluster = 0 if c0_med <= c1_med else 1
+                    locked_def_lab = centers[def_cluster].copy()
+
+                # Sort detections from top of screen (far touchline) to bottom (near touchline) so #1..#N follow the line laterally
                 ordered = sorted(
                     zip(raw_boxes, labels),
                     key=lambda item: float(item[0][1][3]),
@@ -240,8 +288,7 @@ class RugbyPlayerTracker:
 
                 for (tid, bbox, conf, c_vec), lbl in ordered:
                     dist_to_center = float(np.linalg.norm(c_vec - centers[lbl]))
-                    # Filter neon/pink referee color outlier
-                    if len(raw_boxes) >= 12 and dist_to_center > 34.0:
+                    if len(raw_boxes) >= 10 and dist_to_center > 33.0:
                         continue
                     if int(lbl) == def_cluster:
                         if len(def_list) < 15:
@@ -251,28 +298,34 @@ class RugbyPlayerTracker:
                             att_list.append((tid, bbox, conf))
 
                 for d_idx, (tid, bbox, conf) in enumerate(def_list, start=1):
+                    fu = float(0.5 * (bbox[0] + bbox[2]))
+                    fv = float(bbox[3])
                     players.append(
                         TrackedPersonPixel(
                             track_id=tid,
                             jersey_number=d_idx,
-                            role=RUGBY_ROLES_15.get(d_idx, f"Défenseur #{d_idx}"),
+                            role=_spatial_role_label(fv, h_img, "defense"),
                             team="defense",
-                            foot_u=float(0.5 * (bbox[0] + bbox[2])),
-                            foot_v=float(bbox[3]),
+                            foot_u=fu,
+                            foot_v=fv,
                             confidence=round(conf, 3),
+                            bbox_xyxy=(float(bbox[0]), float(bbox[1]), float(bbox[2]), float(bbox[3])),
                         )
                     )
 
                 for a_idx, (tid, bbox, conf) in enumerate(att_list, start=1):
+                    fu = float(0.5 * (bbox[0] + bbox[2]))
+                    fv = float(bbox[3])
                     players.append(
                         TrackedPersonPixel(
                             track_id=tid,
                             jersey_number=a_idx,
-                            role=RUGBY_ROLES_15.get(a_idx, f"Attaquant #{a_idx}"),
+                            role=_spatial_role_label(fv, h_img, "attack"),
                             team="attack",
-                            foot_u=float(0.5 * (bbox[0] + bbox[2])),
-                            foot_v=float(bbox[3]),
+                            foot_u=fu,
+                            foot_v=fv,
                             confidence=round(conf, 3),
+                            bbox_xyxy=(float(bbox[0]), float(bbox[1]), float(bbox[2]), float(bbox[3])),
                         )
                     )
 
@@ -280,19 +333,19 @@ class RugbyPlayerTracker:
                 def_pts = [p for p in players if p.team == "defense"]
                 att_pts = [p for p in players if p.team == "attack"]
                 if def_pts and att_pts:
-                    # Estimate ruck/ball convergence zone between most advanced defenders & nearest attackers
-                    front_def_u = float(np.percentile([p.foot_u for p in def_pts], 75))
-                    front_att_u = float(np.percentile([p.foot_u for p in att_pts], 25))
-                    med_u = 0.5 * (front_def_u + front_att_u)
+                    med_u = 0.5 * (
+                        float(np.median([p.foot_u for p in def_pts]))
+                        + float(np.median([p.foot_u for p in att_pts]))
+                    )
                 else:
                     med_u = float(np.median([p.foot_u for p in players]))
                 med_v = float(np.median([p.foot_v for p in players]))
             else:
-                med_u, med_v = 640.0, 440.0
+                med_u, med_v = 640.0, 460.0
 
             is_segment_jump = (s_frame.match_second - prev_sec) > 2.0
             prev_sec = s_frame.match_second
-            is_fixation = is_segment_jump or (idx % 20 == 0)
+            is_fixation = is_segment_jump or (idx % 18 == 0)
 
             tracked_sequence.append(
                 FrameTrackDetections(
@@ -300,10 +353,11 @@ class RugbyPlayerTracker:
                     match_second=s_frame.match_second,
                     timestamp_str=s_frame.timestamp_str,
                     is_fixation_point=is_fixation,
-                    phase_context=f"sequence_video_reelle_{s_frame.timestamp_str.replace(':', 'm')}s",
-                    ball_uv=(med_u + 8.0, med_v),
-                    ruck_uv=(med_u - 8.0, med_v),
+                    phase_context=f"phase_active_{s_frame.timestamp_str.replace(':', 'm')}s",
+                    ball_uv=(med_u + 6.0, med_v),
+                    ruck_uv=(med_u - 6.0, med_v),
                     players=players,
+                    frame_path=s_frame.file_path,
                 )
             )
 

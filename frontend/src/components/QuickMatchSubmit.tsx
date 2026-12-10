@@ -12,8 +12,9 @@ interface QuickMatchSubmitProps {
 export function QuickMatchSubmit({ onMatchCreated }: QuickMatchSubmitProps) {
   const router = useRouter();
   const [videoUrl, setVideoUrl] = useState<string>("");
-  const [opponent, setOpponent] = useState<string>("US Seynoise Rugby");
-  const [competition, setCompetition] = useState<string>("Fédérale 2 — Poule 4");
+  const [opponent, setOpponent] = useState<string>("RC Port-de-Bouc");
+  const [clipDuration, setClipDuration] = useState<number>(30);
+  const [defenseSide, setDefenseSide] = useState<"auto" | "left" | "right">("auto");
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [isDemoLoading, setIsDemoLoading] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -45,8 +46,10 @@ export function QuickMatchSubmit({ onMatchCreated }: QuickMatchSubmitProps) {
         "https://app.veo.co/matches/demo-panoramic-180-rugby.mp4";
       const created = await createMatch({
         opponent: opponent.trim() || "Adversaire",
-        competition: competition.trim() || "Championnat Fédérale",
+        competition: "Championnat Rugby",
         video_url: cleanUrl,
+        clip_duration_sec: clipDuration,
+        defense_side: defenseSide,
       });
       setVideoUrl("");
       onMatchCreated?.();
@@ -72,11 +75,10 @@ export function QuickMatchSubmit({ onMatchCreated }: QuickMatchSubmitProps) {
             id="quick-submit-heading"
             className="text-lg sm:text-xl font-semibold text-white tracking-tight"
           >
-            Nouvelle Analyse Vidéo Panoramique (Veo / MP4 1080p)
+            Analyser un Match Veo (Lien Direct + Timestamp #t=MM:SS)
           </h2>
           <p className="text-sm text-slate-400 mt-1">
-            Échantillonnage batch à 5 FPS sur le temps de jeu effectif — diagnostic
-            rideau défensif et 3 ateliers prêts en quelques secondes.
+            Collez un lien Veo (ex. <code className="text-emerald-300 font-mono text-xs">.../#t=14:20</code> sur une phase de jeu en cours) pour lancer la détection réelle YOLOv11 + Homographie 2D.
           </p>
         </div>
 
@@ -104,14 +106,14 @@ export function QuickMatchSubmit({ onMatchCreated }: QuickMatchSubmitProps) {
       <form
         id="form-submit-match"
         onSubmit={handleSubmitForm}
-        className="mt-5 grid grid-cols-1 md:grid-cols-12 gap-3.5 items-end"
+        className="mt-5 grid grid-cols-1 md:grid-cols-12 gap-3 items-end"
       >
         <div className="md:col-span-5">
           <label
             htmlFor="input-video-url"
             className="block text-xs font-medium text-slate-300 mb-1.5"
           >
-            Lien de match Veo (avec ou sans #t=MM:SS) ou URL .mp4
+            Lien Veo (avec ou sans #t=MM:SS) ou URL .mp4
           </label>
           <div className="relative">
             <Video className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -120,44 +122,67 @@ export function QuickMatchSubmit({ onMatchCreated }: QuickMatchSubmitProps) {
               type="text"
               value={videoUrl}
               onChange={(e) => setVideoUrl(e.target.value)}
-              placeholder="https://app.veo.co/matches/mon-match/#t=12:02"
+              placeholder="https://app.veo.co/matches/mon-match/#t=15:30"
               className="w-full pl-9 pr-3 py-2.5 rounded-lg bg-[#090d16] border border-slate-800 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#22c55e] transition-colors"
             />
           </div>
         </div>
 
-        <div className="md:col-span-3">
+        <div className="md:col-span-2">
           <label
             htmlFor="input-opponent"
             className="block text-xs font-medium text-slate-300 mb-1.5"
           >
-            Équipe adverse
+            Adversaire
           </label>
           <input
             id="input-opponent"
             type="text"
             value={opponent}
             onChange={(e) => setOpponent(e.target.value)}
-            placeholder="US Seynoise Rugby"
+            placeholder="Adversaire"
             className="w-full px-3 py-2.5 rounded-lg bg-[#090d16] border border-slate-800 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#22c55e] transition-colors"
           />
         </div>
 
         <div className="md:col-span-2">
           <label
-            htmlFor="input-competition"
+            htmlFor="select-defense-side"
             className="block text-xs font-medium text-slate-300 mb-1.5"
           >
-            Journée / Poule
+            Mon équipe à l&apos;écran
           </label>
-          <input
-            id="input-competition"
-            type="text"
-            value={competition}
-            onChange={(e) => setCompetition(e.target.value)}
-            placeholder="Fédérale 2"
-            className="w-full px-3 py-2.5 rounded-lg bg-[#090d16] border border-slate-800 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#22c55e] transition-colors"
-          />
+          <select
+            id="select-defense-side"
+            value={defenseSide}
+            onChange={(e) =>
+              setDefenseSide(e.target.value as "auto" | "left" | "right")
+            }
+            className="w-full px-2.5 py-2.5 rounded-lg bg-[#090d16] border border-slate-800 text-sm text-slate-100 focus:outline-none focus:border-[#22c55e]"
+          >
+            <option value="auto">Auto (Rideau détecté)</option>
+            <option value="left">Côté Gauche</option>
+            <option value="right">Côté Droit</option>
+          </select>
+        </div>
+
+        <div className="md:col-span-1">
+          <label
+            htmlFor="select-clip-duration"
+            className="block text-xs font-medium text-slate-300 mb-1.5"
+          >
+            Durée
+          </label>
+          <select
+            id="select-clip-duration"
+            value={clipDuration}
+            onChange={(e) => setClipDuration(Number(e.target.value))}
+            className="w-full px-2 py-2.5 rounded-lg bg-[#090d16] border border-slate-800 text-sm text-slate-100 focus:outline-none focus:border-[#22c55e]"
+          >
+            <option value={30}>30s</option>
+            <option value={60}>60s</option>
+            <option value={90}>90s</option>
+          </select>
         </div>
 
         <div className="md:col-span-2">

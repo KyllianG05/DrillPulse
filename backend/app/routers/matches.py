@@ -162,6 +162,8 @@ def _create_and_enqueue_match(db: Session, payload: MatchCreate) -> MatchDetailR
             match_id=str(match.id),
             video_url=match.video_url,
             is_demo=match.is_demo,
+            clip_duration_sec=payload.clip_duration_sec,
+            defense_side=payload.defense_side,
         )
         match.celery_task_id = task_id
         match.updated_at = utc_now()

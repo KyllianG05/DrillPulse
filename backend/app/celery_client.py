@@ -27,7 +27,13 @@ celery_client.conf.update(
 )
 
 
-def dispatch_match_analysis(match_id: str, video_url: str, is_demo: bool) -> str:
+def dispatch_match_analysis(
+    match_id: str,
+    video_url: str,
+    is_demo: bool,
+    clip_duration_sec: int = 30,
+    defense_side: str = "auto",
+) -> str:
     """Send asynchronous match CV + prescription task to the Redis Celery queue."""
     async_result = celery_client.send_task(
         CELERY_ANALYZE_MATCH_TASK,
@@ -35,12 +41,16 @@ def dispatch_match_analysis(match_id: str, video_url: str, is_demo: bool) -> str
             "match_id": match_id,
             "video_url": video_url,
             "is_demo": is_demo,
+            "clip_duration_sec": clip_duration_sec,
+            "defense_side": defense_side,
         },
     )
     logger.info(
-        "Dispatched Celery task %s for match_id=%s (is_demo=%s)",
+        "Dispatched Celery task %s for match_id=%s (is_demo=%s, clip=%ds, side=%s)",
         async_result.id,
         match_id,
         is_demo,
+        clip_duration_sec,
+        defense_side,
     )
     return str(async_result.id)

@@ -27,6 +27,8 @@ class BreachZone2D(BaseModel):
     left_defender_number: int
     right_defender_number: int
     x_center: float
+    left_x: float | None = None
+    right_x: float | None = None
     y_start: float
     y_end: float
     gap_meters: float
@@ -52,6 +54,7 @@ class PitchSnapshot2D(BaseModel):
     severity_unit: str
     players: list[PlayerNode2D]
     breaches: list[BreachZone2D] = Field(default_factory=list)
+    frame_jpeg_data_url: str | None = None
 
 
 class DefensiveGapEvent(BaseModel):

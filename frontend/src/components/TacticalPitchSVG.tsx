@@ -3,6 +3,7 @@
 import React, { useMemo, useState } from "react";
 import {
   AlertTriangle,
+  Camera,
   Clock,
   Crosshair,
   Eye,
@@ -19,13 +20,10 @@ interface TacticalPitchSVGProps {
   onSelectSnapshot: (snapshotId: string) => void;
 }
 
-// SVG Coordinate Mapping:
-// Regulation Rugby Pitch: X in [-10m..110m] (120m total incl. two 10m in-goals), Y in [0m..70m]
-// Mapped cleanly to SVG viewBox 960 x 560 with 40px padding around play area:
 const PAD_X = 40;
 const PAD_Y = 36;
-const PLAY_W = 880; // 120m -> 7.333 px/m
-const PLAY_H = 488; // 70m  -> 6.971 px/m
+const PLAY_W = 880; // 120m (-10..110m)
+const PLAY_H = 488; // 70m  (0..70m, 0=top/far touchline, 70=bottom/near touchline)
 
 function toSvgX(xMeters: number): number {
   const clamped = Math.max(-10, Math.min(110, xMeters));
@@ -61,6 +59,26 @@ export function TacticalPitchSVG({
       .sort((a, b) => a.y - b.y);
   }, [activeSnap]);
 
+  // Split defensive polyline into connected segments (never draw a giant line across >14.5m of empty pitch)
+  const connectedCurtainSegments = useMemo(() => {
+    const segments: PlayerNode2D[][] = [];
+    for (const d of firstCurtainDefenders) {
+      if (segments.length === 0) {
+        segments.push([d]);
+        continue;
+      }
+      const curSeg = segments[segments.length - 1];
+      const prev = curSeg[curSeg.length - 1];
+      const dist = Math.hypot(d.x - prev.x, d.y - prev.y);
+      if (dist <= 14.5) {
+        curSeg.push(d);
+      } else {
+        segments.push([d]);
+      }
+    }
+    return segments.filter((seg) => seg.length >= 2);
+  }, [firstCurtainDefenders]);
+
   const backfieldDefenders = useMemo(() => {
     if (!activeSnap) return [];
     return activeSnap.players.filter(
@@ -77,9 +95,7 @@ export function TacticalPitchSVG({
     return null;
   }
 
-  const defPolylinePoints = firstCurtainDefenders
-    .map((d) => `${toSvgX(d.x).toFixed(1)},${toSvgY(d.y).toFixed(1)}`)
-    .join(" ");
+  const hasRealFrame = Boolean(activeSnap.frame_jpeg_data_url);
 
   const tryLeftX = toSvgX(0);
   const tryRightX = toSvgX(100);
@@ -104,12 +120,15 @@ export function TacticalPitchSVG({
               id="pitch-viewer-heading"
               className="text-base sm:text-lg font-semibold text-white"
             >
-              Schéma Tactique 2D — Homographie Terrain Normalisé (100m × 70m)
+              {hasRealFrame
+                ? "Analyse Visuelle Synchronisée — Capture Vidéo YOLOv11 & Projection 2D"
+                : "Schéma Tactique 2D — Homographie Terrain Normalisé (100m × 70m)"}
             </h2>
           </div>
           <p className="text-xs text-slate-400 mt-1">
-            Cliquez sur un timestamp critique ci-dessous ou survolez un joueur pour
-            inspecter sa position métrique exacte et son décalage de ligne.
+            {hasRealFrame
+              ? "À gauche : l'image réelle extraite de Veo avec les boîtes YOLOv11 et brèches mesurées. À droite : la projection vue de dessus."
+              : "Cliquez sur un timestamp critique ci-dessous ou survolez un joueur pour inspecter sa position métrique exacte."}
           </p>
         </div>
 
@@ -228,439 +247,433 @@ export function TacticalPitchSVG({
         </div>
       </div>
 
-      {/* Interactive SVG Pitch */}
+      {/* Main Visual Area: Side-by-Side Real Annotated Veo Frame + 2D Homography Pitch when real CV */}
       <div className="p-3 sm:p-5 bg-[#070b12]">
-        <div className="w-full overflow-x-auto rounded-lg border border-slate-800/90 bg-[#0b1512]">
-          <svg
-            id="rugby-tactical-pitch-svg"
-            viewBox="0 0 960 560"
-            className="w-full h-auto min-w-[680px] select-none"
-            role="img"
-            aria-label={`Terrain de rugby 2D à ${activeSnap.timestamp} : ${activeSnap.headline}`}
-          >
-            <defs>
-              <pattern
-                id="turf-stripes"
-                width="73.33"
-                height="488"
-                patternUnits="userSpaceOnUse"
-              >
-                <rect width="36.66" height="488" fill="#0d1f18" />
-                <rect x="36.66" width="36.67" height="488" fill="#0f241c" />
-              </pattern>
-              <pattern
-                id="breach-hatch"
-                width="8"
-                height="8"
-                patternTransform="rotate(45 0 0)"
-                patternUnits="userSpaceOnUse"
-              >
-                <line
-                  x1="0"
-                  y1="0"
-                  x2="0"
-                  y2="8"
-                  stroke="#ef4444"
-                  strokeWidth="2"
-                  strokeOpacity="0.38"
+        <div
+          className={
+            hasRealFrame
+              ? "grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch"
+              : "w-full"
+          }
+        >
+          {/* Left Panel: Actual Annotated Veo Frame */}
+          {hasRealFrame && activeSnap.frame_jpeg_data_url && (
+            <div className="xl:col-span-5 rounded-lg border border-slate-800/90 bg-[#0b111c] overflow-hidden flex flex-col justify-between">
+              <div className="px-3 py-2 border-b border-slate-800/80 flex items-center justify-between text-xs">
+                <span className="inline-flex items-center gap-1.5 font-medium text-emerald-300">
+                  <Camera className="w-3.5 h-3.5" />
+                  <span>Image Vidéo Réelle Annotée YOLOv11</span>
+                </span>
+                <span className="font-mono text-slate-400">{activeSnap.timestamp}</span>
+              </div>
+              <div className="relative flex-1 flex items-center justify-center bg-black">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={activeSnap.frame_jpeg_data_url}
+                  alt={`Capture vidéo annotée YOLOv11 à ${activeSnap.timestamp}`}
+                  className="w-full h-auto object-contain"
                 />
-              </pattern>
-            </defs>
+              </div>
+              <div className="px-3 py-2 border-t border-slate-800/80 text-[11px] text-slate-400 font-mono">
+                Vert = Rideau Déf. (D1..DN) • Rouge = Brèche &gt;5m • Bleu = Attaque (A1..AN)
+              </div>
+            </div>
+          )}
 
-            {/* Outer Surround */}
-            <rect x="0" y="0" width="960" height="560" fill="#080e14" />
+          {/* Right Panel (or Full Width): Interactive 2D SVG Pitch */}
+          <div
+            className={`${
+              hasRealFrame ? "xl:col-span-7" : "w-full"
+            } overflow-x-auto rounded-lg border border-slate-800/90 bg-[#0b1512]`}
+          >
+            <svg
+              id="rugby-tactical-pitch-svg"
+              viewBox="0 0 960 560"
+              className="w-full h-auto min-w-[600px] select-none"
+              role="img"
+              aria-label={`Terrain de rugby 2D à ${activeSnap.timestamp} : ${activeSnap.headline}`}
+            >
+              <defs>
+                <pattern
+                  id="turf-stripes"
+                  width="73.33"
+                  height="488"
+                  patternUnits="userSpaceOnUse"
+                >
+                  <rect width="36.66" height="488" fill="#0d1f18" />
+                  <rect x="36.66" width="36.67" height="488" fill="#0f241c" />
+                </pattern>
+              </defs>
 
-            {/* Pitch Turf (In-goals + 100m Playing Area) */}
-            <rect
-              x={PAD_X}
-              y={PAD_Y}
-              width={PLAY_W}
-              height={PLAY_H}
-              fill="url(#turf-stripes)"
-            />
+              <rect x="0" y="0" width="960" height="560" fill="#080e14" />
 
-            {/* Left & Right In-Goal Tints (-10..0m and 100..110m) */}
-            <rect
-              x={PAD_X}
-              y={PAD_Y}
-              width={tryLeftX - PAD_X}
-              height={PLAY_H}
-              fill="#091713"
-              opacity="0.85"
-            />
-            <rect
-              x={tryRightX}
-              y={PAD_Y}
-              width={PAD_X + PLAY_W - tryRightX}
-              height={PLAY_H}
-              fill="#091713"
-              opacity="0.85"
-            />
-
-            {/* Regulation Pitch Lines */}
-            <g stroke="rgba(226, 232, 240, 0.28)" strokeWidth="1.5">
-              {/* Outer Dead-Ball & Touchlines */}
               <rect
                 x={PAD_X}
                 y={PAD_Y}
                 width={PLAY_W}
                 height={PLAY_H}
-                fill="none"
-                stroke="rgba(226, 232, 240, 0.42)"
-                strokeWidth="2"
+                fill="url(#turf-stripes)"
               />
-              {/* Try Lines (0m & 100m) */}
-              <line x1={tryLeftX} y1={PAD_Y} x2={tryLeftX} y2={PAD_Y + PLAY_H} strokeWidth="2.2" stroke="rgba(248, 250, 252, 0.52)" />
-              <line x1={tryRightX} y1={PAD_Y} x2={tryRightX} y2={PAD_Y + PLAY_H} strokeWidth="2.2" stroke="rgba(248, 250, 252, 0.52)" />
 
-              {/* 5m Lines (dashed) */}
-              <line x1={toSvgX(5)} y1={PAD_Y} x2={toSvgX(5)} y2={PAD_Y + PLAY_H} strokeDasharray="5 6" />
-              <line x1={toSvgX(95)} y1={PAD_Y} x2={toSvgX(95)} y2={PAD_Y + PLAY_H} strokeDasharray="5 6" />
+              <rect
+                x={PAD_X}
+                y={PAD_Y}
+                width={tryLeftX - PAD_X}
+                height={PLAY_H}
+                fill="#091713"
+                opacity="0.85"
+              />
+              <rect
+                x={tryRightX}
+                y={PAD_Y}
+                width={PAD_X + PLAY_W - tryRightX}
+                height={PLAY_H}
+                fill="#091713"
+                opacity="0.85"
+              />
 
-              {/* 22m Lines (solid) */}
-              <line x1={line22Left} y1={PAD_Y} x2={line22Left} y2={PAD_Y + PLAY_H} stroke="rgba(248, 250, 252, 0.42)" strokeWidth="1.8" />
-              <line x1={line78Right} y1={PAD_Y} x2={line78Right} y2={PAD_Y + PLAY_H} stroke="rgba(248, 250, 252, 0.42)" strokeWidth="1.8" />
-
-              {/* 10m Halfway Lines (dashed) */}
-              <line x1={line40Left} y1={PAD_Y} x2={line40Left} y2={PAD_Y + PLAY_H} strokeDasharray="6 6" />
-              <line x1={line60Right} y1={PAD_Y} x2={line60Right} y2={PAD_Y + PLAY_H} strokeDasharray="6 6" />
-
-              {/* Halfway 50m Line */}
-              <line x1={line50} y1={PAD_Y} x2={line50} y2={PAD_Y + PLAY_H} stroke="rgba(248, 250, 252, 0.48)" strokeWidth="2" />
-
-              {/* 5m & 15m Touch Channels (horizontal dashed guides) */}
-              <line x1={tryLeftX} y1={toSvgY(5)} x2={tryRightX} y2={toSvgY(5)} strokeDasharray="3 9" strokeOpacity="0.22" />
-              <line x1={tryLeftX} y1={toSvgY(15)} x2={tryRightX} y2={toSvgY(15)} strokeDasharray="6 10" strokeOpacity="0.28" />
-              <line x1={tryLeftX} y1={toSvgY(55)} x2={tryRightX} y2={toSvgY(55)} strokeDasharray="6 10" strokeOpacity="0.28" />
-              <line x1={tryLeftX} y1={toSvgY(65)} x2={tryRightX} y2={toSvgY(65)} strokeDasharray="3 9" strokeOpacity="0.22" />
-            </g>
-
-            {/* Goalposts on 0m & 100m (Y = 32.2m to 37.8m) */}
-            <g stroke="#e2e8f0" strokeWidth="3" strokeLinecap="round">
-              <line x1={tryLeftX} y1={toSvgY(32.2)} x2={tryLeftX} y2={toSvgY(37.8)} />
-              <circle cx={tryLeftX} cy={toSvgY(32.2)} r="2.5" fill="#f8fafc" />
-              <circle cx={tryLeftX} cy={toSvgY(37.8)} r="2.5" fill="#f8fafc" />
-
-              <line x1={tryRightX} y1={toSvgY(32.2)} x2={tryRightX} y2={toSvgY(37.8)} />
-              <circle cx={tryRightX} cy={toSvgY(32.2)} r="2.5" fill="#f8fafc" />
-              <circle cx={tryRightX} cy={toSvgY(37.8)} r="2.5" fill="#f8fafc" />
-            </g>
-
-            {/* Distance Ruler Labels */}
-            <g
-              fill="rgba(148, 163, 184, 0.72)"
-              fontSize="11"
-              fontFamily="monospace"
-              textAnchor="middle"
-            >
-              <text x={tryLeftX} y={22}>En-but (0m)</text>
-              <text x={line22Left} y={22}>22m Déf.</text>
-              <text x={line40Left} y={22}>40m</text>
-              <text x={line50} y={22}>50m</text>
-              <text x={line60Right} y={22}>40m</text>
-              <text x={line78Right} y={22}>22m Off.</text>
-              <text x={tryRightX} y={22}>100m</text>
-
-              <text x={PAD_X} y={PAD_Y + PLAY_H + 22} fill="#22c55e" textAnchor="start">
-                SENS DÉFENSIF (RC VALBONNE) →
-              </text>
-              <text x={PAD_X + PLAY_W} y={PAD_Y + PLAY_H + 22} fill="#38bdf8" textAnchor="end">
-                ← ATTAQUE ADVERSE
-              </text>
-            </g>
-
-            {/* Median Defensive Line Reference */}
-            {showDefLine && (
-              <g>
-                <line
-                  x1={medianDefSvgX}
-                  y1={PAD_Y + 6}
-                  x2={medianDefSvgX}
-                  y2={PAD_Y + PLAY_H - 6}
-                  stroke="#22c55e"
-                  strokeWidth="1.2"
-                  strokeDasharray="4 4"
-                  strokeOpacity="0.45"
-                />
+              {/* Regulation Pitch Lines */}
+              <g stroke="rgba(226, 232, 240, 0.28)" strokeWidth="1.5">
                 <rect
-                  x={medianDefSvgX - 38}
-                  y={PAD_Y + PLAY_H - 22}
-                  width="76"
-                  height="16"
-                  rx="4"
-                  fill="#090d16"
-                  stroke="#22c55e"
-                  strokeOpacity="0.4"
+                  x={PAD_X}
+                  y={PAD_Y}
+                  width={PLAY_W}
+                  height={PLAY_H}
+                  fill="none"
+                  stroke="rgba(226, 232, 240, 0.42)"
+                  strokeWidth="2"
                 />
-                <text
-                  x={medianDefSvgX}
-                  y={PAD_Y + PLAY_H - 11}
-                  textAnchor="middle"
-                  fill="#86efac"
-                  fontSize="9.5"
-                  fontFamily="monospace"
-                >
-                  Ligne {activeSnap.median_line_x.toFixed(1)}m
+                <line x1={tryLeftX} y1={PAD_Y} x2={tryLeftX} y2={PAD_Y + PLAY_H} strokeWidth="2.2" stroke="rgba(248, 250, 252, 0.52)" />
+                <line x1={tryRightX} y1={PAD_Y} x2={tryRightX} y2={PAD_Y + PLAY_H} strokeWidth="2.2" stroke="rgba(248, 250, 252, 0.52)" />
+                <line x1={toSvgX(5)} y1={PAD_Y} x2={toSvgX(5)} y2={PAD_Y + PLAY_H} strokeDasharray="5 6" />
+                <line x1={toSvgX(95)} y1={PAD_Y} x2={toSvgX(95)} y2={PAD_Y + PLAY_H} strokeDasharray="5 6" />
+                <line x1={line22Left} y1={PAD_Y} x2={line22Left} y2={PAD_Y + PLAY_H} stroke="rgba(248, 250, 252, 0.42)" strokeWidth="1.8" />
+                <line x1={line78Right} y1={PAD_Y} x2={line78Right} y2={PAD_Y + PLAY_H} stroke="rgba(248, 250, 252, 0.42)" strokeWidth="1.8" />
+                <line x1={line40Left} y1={PAD_Y} x2={line40Left} y2={PAD_Y + PLAY_H} strokeDasharray="6 6" />
+                <line x1={line60Right} y1={PAD_Y} x2={line60Right} y2={PAD_Y + PLAY_H} strokeDasharray="6 6" />
+                <line x1={line50} y1={PAD_Y} x2={line50} y2={PAD_Y + PLAY_H} stroke="rgba(248, 250, 252, 0.48)" strokeWidth="2" />
+                <line x1={tryLeftX} y1={toSvgY(5)} x2={tryRightX} y2={toSvgY(5)} strokeDasharray="3 9" strokeOpacity="0.22" />
+                <line x1={tryLeftX} y1={toSvgY(15)} x2={tryRightX} y2={toSvgY(15)} strokeDasharray="6 10" strokeOpacity="0.28" />
+                <line x1={tryLeftX} y1={toSvgY(55)} x2={tryRightX} y2={toSvgY(55)} strokeDasharray="6 10" strokeOpacity="0.28" />
+                <line x1={tryLeftX} y1={toSvgY(65)} x2={tryRightX} y2={toSvgY(65)} strokeDasharray="3 9" strokeOpacity="0.22" />
+              </g>
+
+              {/* Goalposts */}
+              <g stroke="#e2e8f0" strokeWidth="3" strokeLinecap="round">
+                <line x1={tryLeftX} y1={toSvgY(32.2)} x2={tryLeftX} y2={toSvgY(37.8)} />
+                <circle cx={tryLeftX} cy={toSvgY(32.2)} r="2.5" fill="#f8fafc" />
+                <circle cx={tryLeftX} cy={toSvgY(37.8)} r="2.5" fill="#f8fafc" />
+                <line x1={tryRightX} y1={toSvgY(32.2)} x2={tryRightX} y2={toSvgY(37.8)} />
+                <circle cx={tryRightX} cy={toSvgY(32.2)} r="2.5" fill="#f8fafc" />
+                <circle cx={tryRightX} cy={toSvgY(37.8)} r="2.5" fill="#f8fafc" />
+              </g>
+
+              {/* Distance Ruler Labels */}
+              <g
+                fill="rgba(148, 163, 184, 0.72)"
+                fontSize="11"
+                fontFamily="monospace"
+                textAnchor="middle"
+              >
+                <text x={tryLeftX} y={22}>En-but (0m)</text>
+                <text x={line22Left} y={22}>22m</text>
+                <text x={line40Left} y={22}>40m</text>
+                <text x={line50} y={22}>50m</text>
+                <text x={line60Right} y={22}>40m</text>
+                <text x={line78Right} y={22}>22m</text>
+                <text x={tryRightX} y={22}>100m</text>
+
+                <text x={PAD_X} y={PAD_Y + PLAY_H + 22} fill="#22c55e" textAnchor="start">
+                  ÉQUIPE ANALYSÉE (RIDEAU DÉFENSIF)
+                </text>
+                <text x={PAD_X + PLAY_W} y={PAD_Y + PLAY_H + 22} fill="#38bdf8" textAnchor="end">
+                  ÉQUIPE ADVERSE (ATTAQUE)
                 </text>
               </g>
-            )}
 
-            {/* Critical Breach Zones (> 5.0m) */}
-            {showBreaches &&
-              activeSnap.breaches.map((breach, idx) => {
-                const bx = toSvgX(breach.x_center);
-                const by1 = toSvgY(breach.y_start);
-                const by2 = toSvgY(breach.y_end);
-                const bh = Math.max(12, by2 - by1);
-                const midY = (by1 + by2) / 2;
+              {/* Median Defensive Line Reference */}
+              {showDefLine && (
+                <g>
+                  <line
+                    x1={medianDefSvgX}
+                    y1={PAD_Y + 6}
+                    x2={medianDefSvgX}
+                    y2={PAD_Y + PLAY_H - 6}
+                    stroke="#22c55e"
+                    strokeWidth="1.2"
+                    strokeDasharray="4 4"
+                    strokeOpacity="0.45"
+                  />
+                  <rect
+                    x={medianDefSvgX - 38}
+                    y={PAD_Y + PLAY_H - 22}
+                    width="76"
+                    height="16"
+                    rx="4"
+                    fill="#090d16"
+                    stroke="#22c55e"
+                    strokeOpacity="0.4"
+                  />
+                  <text
+                    x={medianDefSvgX}
+                    y={PAD_Y + PLAY_H - 11}
+                    textAnchor="middle"
+                    fill="#86efac"
+                    fontSize="9.5"
+                    fontFamily="monospace"
+                  >
+                    Ligne {activeSnap.median_line_x.toFixed(1)}m
+                  </text>
+                </g>
+              )}
 
-                return (
-                  <g key={`breach-${idx}`}>
-                    {/* Breach Danger Corridor */}
-                    <rect
-                      x={bx - 22}
-                      y={by1}
-                      width={44}
-                      height={bh}
-                      rx="6"
-                      fill="url(#breach-hatch)"
-                      stroke="#ef4444"
-                      strokeWidth="1.6"
-                      strokeDasharray="4 3"
-                    />
-                    <rect
-                      x={bx - 22}
-                      y={by1}
-                      width={44}
-                      height={bh}
-                      rx="6"
-                      fill="#ef4444"
-                      fillOpacity="0.14"
-                    />
-                    {/* Breach Measurement Connector */}
-                    <line
-                      x1={bx}
-                      y1={by1 + 4}
-                      x2={bx}
-                      y2={by2 - 4}
-                      stroke="#f87171"
-                      strokeWidth="2"
-                    />
-                    {/* Breach Width Callout Pill */}
-                    <rect
-                      x={bx - 30}
-                      y={midY - 10}
-                      width="60"
-                      height="20"
-                      rx="5"
-                      fill="#450a0a"
-                      stroke="#ef4444"
-                      strokeWidth="1.4"
-                    />
-                    <text
-                      x={bx}
-                      y={midY + 3.5}
-                      textAnchor="middle"
-                      fill="#fecaca"
-                      fontSize="10.5"
-                      fontWeight="700"
-                      fontFamily="monospace"
-                    >
-                      {breach.gap_meters.toFixed(1)} m
-                    </text>
-                  </g>
-                );
-              })}
+              {/* True Vector Breach Corridors (> 5.0m) between exact defender coordinates */}
+              {showBreaches &&
+                activeSnap.breaches.map((breach, idx) => {
+                  const x1 = toSvgX(breach.left_x ?? breach.x_center);
+                  const y1 = toSvgY(breach.y_start);
+                  const x2 = toSvgX(breach.right_x ?? breach.x_center);
+                  const y2 = toSvgY(breach.y_end);
+                  const midX = (x1 + x2) / 2;
+                  const midY = (y1 + y2) / 2;
 
-            {/* First-Curtain Defensive Polyline */}
-            {showDefLine && firstCurtainDefenders.length >= 2 && (
-              <polyline
-                points={defPolylinePoints}
-                fill="none"
-                stroke="#22c55e"
-                strokeWidth="2.4"
-                strokeOpacity="0.72"
-                strokeLinejoin="round"
-              />
-            )}
+                  return (
+                    <g key={`breach-${idx}`}>
+                      {/* Thick translucent breach capsule */}
+                      <line
+                        x1={x1}
+                        y1={y1}
+                        x2={x2}
+                        y2={y2}
+                        stroke="#ef4444"
+                        strokeWidth="20"
+                        strokeOpacity="0.22"
+                        strokeLinecap="round"
+                      />
+                      {/* Dashed breach measurement vector */}
+                      <line
+                        x1={x1}
+                        y1={y1}
+                        x2={x2}
+                        y2={y2}
+                        stroke="#f87171"
+                        strokeWidth="2.6"
+                        strokeDasharray="5 4"
+                      />
+                      {/* Breach Width Callout Pill */}
+                      <rect
+                        x={midX - 30}
+                        y={midY - 10}
+                        width="60"
+                        height="20"
+                        rx="5"
+                        fill="#450a0a"
+                        stroke="#ef4444"
+                        strokeWidth="1.5"
+                      />
+                      <text
+                        x={midX}
+                        y={midY + 3.5}
+                        textAnchor="middle"
+                        fill="#fecaca"
+                        fontSize="10.5"
+                        fontWeight="700"
+                        fontFamily="monospace"
+                      >
+                        {breach.gap_meters.toFixed(1)} m
+                      </text>
+                    </g>
+                  );
+                })}
 
-            {/* Ruck / Fixation Marker */}
-            <g
-              transform={`translate(${toSvgX(activeSnap.ruck_x)}, ${toSvgY(
-                activeSnap.ruck_y
-              )})`}
-            >
-              <circle
-                r="13"
-                fill="#f59e0b"
-                fillOpacity="0.16"
-                stroke="#f59e0b"
-                strokeWidth="1.4"
-                strokeDasharray="3 2"
-              />
-              <text
-                y="3"
-                textAnchor="middle"
-                fill="#fcd34d"
-                fontSize="8.5"
-                fontWeight="700"
-                fontFamily="monospace"
+              {/* Connected First-Curtain Defensive Polyline Segments */}
+              {showDefLine &&
+                connectedCurtainSegments.map((seg, sIdx) => (
+                  <polyline
+                    key={`seg-${sIdx}`}
+                    points={seg
+                      .map((d) => `${toSvgX(d.x).toFixed(1)},${toSvgY(d.y).toFixed(1)}`)
+                      .join(" ")}
+                    fill="none"
+                    stroke="#22c55e"
+                    strokeWidth="2.4"
+                    strokeOpacity="0.76"
+                    strokeLinejoin="round"
+                  />
+                ))}
+
+              {/* Ruck / Convergence Marker */}
+              <g
+                transform={`translate(${toSvgX(activeSnap.ruck_x)}, ${toSvgY(
+                  activeSnap.ruck_y
+                )})`}
               >
-                RUCK
-              </text>
-            </g>
+                <circle
+                  r="13"
+                  fill="#f59e0b"
+                  fillOpacity="0.16"
+                  stroke="#f59e0b"
+                  strokeWidth="1.4"
+                  strokeDasharray="3 2"
+                />
+                <text
+                  y="3"
+                  textAnchor="middle"
+                  fill="#fcd34d"
+                  fontSize="8.5"
+                  fontWeight="700"
+                  fontFamily="monospace"
+                >
+                  ZONE
+                </text>
+              </g>
 
-            {/* Attacking Team Nodes */}
-            {showAttack &&
-              attackers.map((player) => {
+              {/* Attacking Team Nodes */}
+              {showAttack &&
+                attackers.map((player) => {
+                  const cx = toSvgX(player.x);
+                  const cy = toSvgY(player.y);
+                  const isSelected =
+                    selectedPlayer?.team === player.team &&
+                    selectedPlayer?.jersey_number === player.jersey_number;
+                  return (
+                    <g
+                      key={`att-${player.track_id}-${player.jersey_number}`}
+                      transform={`translate(${cx}, ${cy})`}
+                      className="cursor-pointer"
+                      onMouseEnter={() => setSelectedPlayer(player)}
+                      onClick={() => setSelectedPlayer(player)}
+                    >
+                      {isSelected && (
+                        <circle r="14" fill="none" stroke="#38bdf8" strokeWidth="2" />
+                      )}
+                      <circle r="9.5" fill="#0c4a6e" stroke="#38bdf8" strokeWidth="1.8" />
+                      <text
+                        y="3.5"
+                        textAnchor="middle"
+                        fill="#e0f2fe"
+                        fontSize="9"
+                        fontWeight="700"
+                        fontFamily="monospace"
+                      >
+                        {hasRealFrame ? `A${player.jersey_number}` : player.jersey_number}
+                      </text>
+                    </g>
+                  );
+                })}
+
+              {/* Backfield Cover Defenders */}
+              {backfieldDefenders.map((player) => {
                 const cx = toSvgX(player.x);
                 const cy = toSvgY(player.y);
-                const isSelected = selectedPlayer?.track_id === player.track_id;
+                const isSelected =
+                  selectedPlayer?.team === player.team &&
+                  selectedPlayer?.jersey_number === player.jersey_number;
                 return (
                   <g
-                    key={`att-${player.track_id}`}
+                    key={`def-back-${player.track_id}-${player.jersey_number}`}
                     transform={`translate(${cx}, ${cy})`}
                     className="cursor-pointer"
                     onMouseEnter={() => setSelectedPlayer(player)}
                     onClick={() => setSelectedPlayer(player)}
                   >
                     {isSelected && (
-                      <circle
-                        r="14"
-                        fill="none"
-                        stroke="#38bdf8"
-                        strokeWidth="2"
-                        strokeOpacity="0.8"
-                      />
+                      <circle r="15" fill="none" stroke="#22c55e" strokeWidth="2" />
                     )}
                     <circle
-                      r="9.5"
-                      fill="#0c4a6e"
-                      stroke="#38bdf8"
+                      r="10"
+                      fill="#064e3b"
+                      stroke="#34d399"
                       strokeWidth="1.8"
+                      strokeDasharray="3 2"
                     />
                     <text
                       y="3.5"
                       textAnchor="middle"
-                      fill="#e0f2fe"
-                      fontSize="9.5"
+                      fill="#d1fae5"
+                      fontSize="9"
                       fontWeight="700"
                       fontFamily="monospace"
                     >
-                      {player.jersey_number}
+                      {hasRealFrame ? `D${player.jersey_number}` : player.jersey_number}
                     </text>
                   </g>
                 );
               })}
 
-            {/* Backfield Cover Defenders (3e rideau) */}
-            {backfieldDefenders.map((player) => {
-              const cx = toSvgX(player.x);
-              const cy = toSvgY(player.y);
-              const isSelected = selectedPlayer?.track_id === player.track_id;
-              return (
-                <g
-                  key={`def-back-${player.track_id}`}
-                  transform={`translate(${cx}, ${cy})`}
-                  className="cursor-pointer"
-                  onMouseEnter={() => setSelectedPlayer(player)}
-                  onClick={() => setSelectedPlayer(player)}
-                >
-                  {isSelected && (
-                    <circle r="15" fill="none" stroke="#22c55e" strokeWidth="2" />
-                  )}
-                  <circle
-                    r="10"
-                    fill="#064e3b"
-                    stroke="#34d399"
-                    strokeWidth="1.8"
-                    strokeDasharray="3 2"
-                  />
-                  <text
-                    y="3.5"
-                    textAnchor="middle"
-                    fill="#d1fae5"
-                    fontSize="9.5"
-                    fontWeight="700"
-                    fontFamily="monospace"
+              {/* First-Curtain Defenders */}
+              {firstCurtainDefenders.map((player) => {
+                const cx = toSvgX(player.x);
+                const cy = toSvgY(player.y);
+                const isSelected =
+                  selectedPlayer?.team === player.team &&
+                  selectedPlayer?.jersey_number === player.jersey_number;
+
+                const fill = player.is_breach_edge
+                  ? "#7f1d1d"
+                  : player.is_desync
+                  ? "#78350f"
+                  : "#14532d";
+                const stroke = player.is_breach_edge
+                  ? "#ef4444"
+                  : player.is_desync
+                  ? "#f59e0b"
+                  : "#22c55e";
+
+                return (
+                  <g
+                    key={`def-curtain-${player.track_id}-${player.jersey_number}`}
+                    className="cursor-pointer"
+                    onMouseEnter={() => setSelectedPlayer(player)}
+                    onClick={() => setSelectedPlayer(player)}
                   >
-                    {player.jersey_number}
-                  </text>
-                </g>
-              );
-            })}
-
-            {/* First-Curtain Defenders */}
-            {firstCurtainDefenders.map((player) => {
-              const cx = toSvgX(player.x);
-              const cy = toSvgY(player.y);
-              const isSelected = selectedPlayer?.track_id === player.track_id;
-
-              const fill = player.is_breach_edge
-                ? "#7f1d1d"
-                : player.is_desync
-                ? "#78350f"
-                : "#14532d";
-              const stroke = player.is_breach_edge
-                ? "#ef4444"
-                : player.is_desync
-                ? "#f59e0b"
-                : "#22c55e";
-
-              return (
-                <g
-                  key={`def-curtain-${player.track_id}`}
-                  className="cursor-pointer"
-                  onMouseEnter={() => setSelectedPlayer(player)}
-                  onClick={() => setSelectedPlayer(player)}
-                >
-                  {/* Dog-leg offset indicator line when desynchronized (>1.5m) */}
-                  {player.is_desync && showDefLine && (
-                    <line
-                      x1={medianDefSvgX}
-                      y1={cy}
-                      x2={cx}
-                      y2={cy}
-                      stroke="#f59e0b"
-                      strokeWidth="2"
-                      strokeDasharray="3 2"
-                    />
-                  )}
-                  <g transform={`translate(${cx}, ${cy})`}>
-                    {isSelected && (
-                      <circle r="15.5" fill="none" stroke="#ffffff" strokeWidth="2" />
+                    {player.is_desync && showDefLine && (
+                      <line
+                        x1={medianDefSvgX}
+                        y1={cy}
+                        x2={cx}
+                        y2={cy}
+                        stroke="#f59e0b"
+                        strokeWidth="2"
+                        strokeDasharray="3 2"
+                      />
                     )}
-                    <circle r="10.5" fill={fill} stroke={stroke} strokeWidth="2.2" />
-                    <text
-                      y="3.5"
-                      textAnchor="middle"
-                      fill="#ffffff"
-                      fontSize="10"
-                      fontWeight="700"
-                      fontFamily="monospace"
-                    >
-                      {player.jersey_number}
-                    </text>
+                    <g transform={`translate(${cx}, ${cy})`}>
+                      {isSelected && (
+                        <circle r="15.5" fill="none" stroke="#ffffff" strokeWidth="2" />
+                      )}
+                      <circle r="11" fill={fill} stroke={stroke} strokeWidth="2.2" />
+                      <text
+                        y="3.5"
+                        textAnchor="middle"
+                        fill="#ffffff"
+                        fontSize="9"
+                        fontWeight="700"
+                        fontFamily="monospace"
+                      >
+                        {hasRealFrame ? `D${player.jersey_number}` : player.jersey_number}
+                      </text>
+                    </g>
                   </g>
-                </g>
-              );
-            })}
+                );
+              })}
 
-            {/* Rugby Ball Oval */}
-            <g
-              transform={`translate(${toSvgX(activeSnap.ball_x)}, ${toSvgY(
-                activeSnap.ball_y
-              )}) rotate(-25)`}
-            >
-              <ellipse
-                rx="6.5"
-                ry="4.2"
-                fill="#fef08a"
-                stroke="#090d16"
-                strokeWidth="1.5"
-              />
-            </g>
-          </svg>
+              {/* Rugby Ball Oval */}
+              <g
+                transform={`translate(${toSvgX(activeSnap.ball_x)}, ${toSvgY(
+                  activeSnap.ball_y
+                )}) rotate(-25)`}
+              >
+                <ellipse
+                  rx="6.5"
+                  ry="4.2"
+                  fill="#fef08a"
+                  stroke="#090d16"
+                  strokeWidth="1.5"
+                />
+              </g>
+            </svg>
+          </div>
         </div>
 
         {/* Legend & Live Player Telemetry Inspector */}
@@ -694,7 +707,7 @@ export function TacticalPitchSVG({
                       : "text-sky-400 font-semibold"
                   }
                 >
-                  {selectedPlayer.team === "defense" ? "DÉF" : "ATT"} #
+                  {selectedPlayer.team === "defense" ? "D" : "A"}
                   {selectedPlayer.jersey_number} — {selectedPlayer.role}
                 </span>
                 <span className="text-slate-500">|</span>

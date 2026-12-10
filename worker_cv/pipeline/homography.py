@@ -7,29 +7,30 @@ import numpy as np
 
 from shared.constants import PITCH_LENGTH_METERS, PITCH_WIDTH_METERS
 
-# Default 6-point calibration for 1280x720 Veo 1080p Rugby camera perspective:
-# Calibrated on real Veo 16:9 match framing (38m longitudinal active window x 62m pitch width,
-# far touchline at v ~ 276 px, near 15m channel at v ~ 645 px).
+# 6-point calibration aligned 1-to-1 with screen & SVG orientation:
+# - Top of Veo 1280x720 video (far touchline, v ~ 272 px) -> Y = 5m (top of 2D SVG pitch)
+# - Bottom of Veo 1280x720 video (near touchline, v ~ 710 px) -> Y = 65m (bottom of 2D SVG pitch)
+# - Horizontal span (u = 60..1220 px) -> active 42m longitudinal match window around 50m
 DEFAULT_CAMERA_LANDMARKS_PX = np.array(
     [
-        [140.0, 645.0],   # (X=36m, Y=10m) Near left 10m/15m
-        [535.0, 655.0],   # (X=50m, Y=10m) Halfway near 15m cross
-        [1120.0, 645.0],  # (X=64m, Y=10m) Near right 10m/15m
-        [373.0, 278.0],   # (X=36m, Y=68m) Far touchline left
-        [680.0, 275.0],   # (X=46m, Y=68m) Far touchline center
-        [930.0, 280.0],   # (X=54m, Y=68m) Far touchline halfway flag
+        [300.0, 274.0],   # Far touchline left   -> (X=34m, Y=5m)
+        [680.0, 272.0],   # Far touchline center -> (X=48m, Y=5m)
+        [1020.0, 276.0],  # Far touchline right  -> (X=62m, Y=5m)
+        [60.0, 708.0],    # Near touchline left  -> (X=30m, Y=65m)
+        [600.0, 712.0],   # Near touchline mid   -> (X=50m, Y=65m)
+        [1220.0, 708.0],  # Near touchline right -> (X=70m, Y=65m)
     ],
     dtype=np.float32,
 )
 
 DEFAULT_PITCH_LANDMARKS_M = np.array(
     [
-        [36.0, 10.0],
-        [50.0, 10.0],
-        [64.0, 10.0],
-        [36.0, 68.0],
-        [46.0, 68.0],
-        [54.0, 68.0],
+        [34.0, 5.0],
+        [48.0, 5.0],
+        [62.0, 5.0],
+        [30.0, 65.0],
+        [50.0, 65.0],
+        [70.0, 65.0],
     ],
     dtype=np.float32,
 )
@@ -81,8 +82,8 @@ class PitchHomography:
         projected = cv2.perspectiveTransform(reshaped, self.homography_matrix).reshape(-1, 2)
 
         if clamp_to_pitch:
-            projected[:, 0] = np.clip(projected[:, 0], 2.0, PITCH_LENGTH_METERS - 2.0)
-            projected[:, 1] = np.clip(projected[:, 1], 1.5, PITCH_WIDTH_METERS - 1.5)
+            projected[:, 0] = np.clip(projected[:, 0], 3.0, PITCH_LENGTH_METERS - 3.0)
+            projected[:, 1] = np.clip(projected[:, 1], 2.5, PITCH_WIDTH_METERS - 2.5)
         return projected
 
     def meters_to_pixels(
