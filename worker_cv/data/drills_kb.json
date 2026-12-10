@@ -1,0 +1,218 @@
+[
+  {
+    "id": "drill-realign-01",
+    "category": "realignment_speed",
+    "title": "Le Bouclier Mobile — Replacement Éclair sous Fatigue (< 3,5s)",
+    "duration_min": 20,
+    "intensity": "Haute (Cardio & Lucide)",
+    "players_involved": "8 Défenseurs vs 10 Attaquants (Charnière + Avants mobiles + Centres)",
+    "equipment": ["2 boucliers de percussion", "12 plots coupelles", "2 jeux de chasubles", "4 ballons"],
+    "objective": "Réduire le temps de reformation d'une ligne défensive de 8 joueurs alignés sous la barre des 3,5 secondes après un point de fixation.",
+    "setup": "Espace de 35m de large sur 25m de profondeur. Placer 2 ateliers de ruck matérialisés par des boucliers à gauche et dans l'axe. 8 défenseurs partent au sol (ventre à terre) au point d'impact.",
+    "instructions": "1. Au coup de sifflet, 2 défenseurs percutent le bouclier puis libèrent immédiatement (1 seconde au sol max).\n2. Les 6 autres défenseurs sprintent en reculant derrière la ligne de hors-jeu matérialisée par le coach et ouvrent l'éventail.\n3. Le pilier intérieur ('Poste 1 / Garde') annonce la numérotation de l'intérieur vers l'extérieur avant que le #9 attaquant n'éjecte.\n4. Enchaîner 4 temps de jeu continus avec changement d'aile au 3e temps.",
+    "key_coaching_points": [
+      "Verrouiller d'abord les 2 gardes (Poste 1 et Poste 2) à 1,5m du bord du ruck avant d'étirer l'extérieur",
+      "Course de replacement en arc de cercle les épaules ouvertes vers le ballon (ne jamais tourner le dos au #9 adverse)",
+      "Annonce verbale obligatoire 'Prêt — Monte !' déclenchée par le leader intérieur dès que 8 joueurs sont en ligne"
+    ],
+    "success_criteria": "Au moins 80 % des séquences chronométrées par l'entraîneur affichent une ligne de 8 défenseurs prête en moins de 3,5 secondes au 3e temps de jeu."
+  },
+  {
+    "id": "drill-realign-02",
+    "category": "realignment_speed",
+    "title": "Sortie de Ruck & Éventail Rapide sur 3 Temps Enchaînés",
+    "duration_min": 18,
+    "intensity": "Haute",
+    "players_involved": "10 Défenseurs vs 12 Attaquants",
+    "equipment": ["3 boudins de plaquage", "Plots de délimitation zones", "Chronomètre sifflet"],
+    "objective": "Éliminer le retard de replacement des joueurs impliqués au plaquage lors des enchaînements rapides dans l'axe.",
+    "setup": "Demi-terrain largeur 50m x 30m. Trois couloirs matérialisés au sol (Axe, Couloir 15m gauche, Couloir 15m droit). Les boudins simulent les points de fixation successifs.",
+    "instructions": "1. Le plaqueur et l'assistant-plaqueur exécutent un plaquage bas sur le boudin #1 puis roulent hors de la zone plaqueur-plaqué en moins d'une seconde.\n2. Dès la libération du ballon par le #9, le rideau doit avoir absorbé la perte des 2 plaqueurs par resserrement intérieur et replacement du plaqueur au poste de garde (Poste 1).\n3. Au 3e ruck, le coach annonce une couleur de plot qui impose un renversement ou une continuité grand côté.",
+    "key_coaching_points": [
+      "Le plaqueur qui se relève prend systématiquement le poste intérieur le plus proche (économie de course)",
+      "Pas de spectateurs au-dessus du ruck : si le contest n'est pas gagné en 1 seconde, sortie immédiate en ligne",
+      "Maintenir les appuis dynamiques avant l'éjection du #9 pour monter ensemble"
+    ],
+    "success_criteria": "Zéro défenseur encore au sol ou en retard au moment où le #10 adverse reçoit le ballon sur le 3e temps."
+  },
+  {
+    "id": "drill-spacing-01",
+    "category": "defensive_spacing",
+    "title": "L'Élastique Défensif — Verrouillage des Intervalles (< 4,5m)",
+    "duration_min": 20,
+    "intensity": "Moyenne-Haute (Précision Tactique)",
+    "players_involved": "12 Défenseurs vs 12 Attaquants (Avants + Trois-quarts)",
+    "equipment": ["Portes de plots tous les 4,5m", "Chasubles bicolores", "6 ballons"],
+    "objective": "Supprimer les brèches critiques (> 5m) dans la zone axe / premier centre en automatisant le contrôle de l'intervalle intérieur.",
+    "setup": "Largeur complète du terrain (70m) sur 30m de profondeur, ligne de défense placée sur les 22m défensifs. Des repères visuels (coupelles plates) sont espacés tous les 4,5m sur la ligne de départ.",
+    "instructions": "1. L'attaque lance le jeu depuis un ruck fixe avec leurres (croisées, leurre avant devant #10 dans le dos).\n2. Chaque défenseur est responsable de son épaule intérieure : interdit d'ouvrir un espace supérieur à 4,5m avec son voisin intérieur tant que la passe n'est pas lâchée.\n3. Transition 'Montée droite -> Glissade (Drift)' uniquement lorsque le #10 attaquant arme la passe longue vers les extérieurs.\n4. Touché à deux mains simultané sous la taille = arrêt de la phase et mesure immédiate des intervalles au coup de sifflet.",
+    "key_coaching_points": [
+      "Règle d'or : 'Je protège mon intérieur, je chasse vers l'extérieur'",
+      "Communication précoce : chaque joueur annonce le numéro de sa cible ('J'ai 10', 'J'ai 12') avant le départ du ballon",
+      "Les avants au cœur du rideau gardent la même vitesse de glissade que le #10 et le #12 pour éviter la cassure charnière/centres"
+    ],
+    "success_criteria": "Aucune porte supérieure à 5,0 mètres mesurée lors des arrêts sur image du coach sur 10 lancements consécutifs."
+  },
+  {
+    "id": "drill-spacing-02",
+    "category": "defensive_spacing",
+    "title": "Fermeture de Porte Axe-Couloir & Connexion Avants / Trois-Quarts",
+    "duration_min": 20,
+    "intensity": "Haute",
+    "players_involved": "9 Défenseurs (5 Avants + 9-10-12-13) vs 11 Attaquants",
+    "equipment": ["4 boucliers", "Plots couloirs 5m et 15m", "Ballons"],
+    "objective": "Colmater la charnière fragile entre le dernier avant du premier rideau et le couple 10-12 où naissent les brèches franches.",
+    "setup": "Terrain de 45m de large centré entre les deux lignes des 15m. Départ sur mêlée simulée ou touche réduite dans les 40m défensifs.",
+    "instructions": "1. L'attaque alterne pénétration au ras par une cellule de 3 avants et passe sautée vers le #12 lancé.\n2. Le dernier avant extérieur (Poste 4 ou 5) et le #10 défensif doivent maintenir un lien visuel et verbal permanent (intervalle strict 3,5m à 4,5m).\n3. Si l'attaque fixe dans l'axe, serrage collectif simultané d'un pas intérieur sans déconnecter le #12.",
+    "key_coaching_points": [
+      "Identifier la vitesse différente entre un pilier/2e ligne et un centre : le trois-quarts adapte son départ sur l'épaule de l'avant intérieur",
+      "Mains hautes, hanches carrées face à la ligne d'avantage sur les 4 premiers appuis",
+      "Interdiction de se jeter sur le leurre court sans appel de couverture ('Switch / Garde !') du voisin intérieur"
+    ],
+    "success_criteria": "Moins de 2 franchissements dans la zone charnière/premier centre sur une série de 12 lancements haute intensité."
+  },
+  {
+    "id": "drill-sync-01",
+    "category": "line_synchronization",
+    "title": "Montée Miroir — Alignement sur le Leader & Éradication des Dog-Legs",
+    "duration_min": 20,
+    "intensity": "Moyenne-Haute",
+    "players_involved": "10 Défenseurs vs 10 Attaquants (Ligne complète)",
+    "equipment": ["Perche ou corde visuelle pour le coach", "Plots de ligne d'avantage", "Chasubles"],
+    "objective": "Corriger les montées désynchronisées (> 1,5m d'avance ou de retard) qui créent des intervalles en escalier ('dog-leg') exploitables par une passe à hauteur.",
+    "setup": "Terrain 50m x 25m. Un leader de ligne désigné (chasuble fluo, généralement le #10 ou #12) donne le tempo de montée de toute la ligne.",
+    "instructions": "1. Au départ du ballon des mains du #9 adverse, toute la ligne avance d'un bloc sur les 5 premiers mètres au rythme exact du leader.\n2. Vision périphérique obligatoire : chaque joueur doit voir du coin de l'œil son voisin intérieur sans tourner la tête.\n3. Si le coach siffle 'Gel !' pendant la montée, tout joueur situé à plus d'1,2m devant ou derrière la ligne médiane coûte un point de pénalité au rideau.\n4. Intégrer progressivement une option 'Chasseur (Shooter)' : la sortie en pointe n'est autorisée QUE sur annonce 'Flèche !' validée par la fermeture immédiate sous lui du voisin intérieur.",
+    "key_coaching_points": [
+      "Un chasseur qui monte seul sans fermeture intérieure ouvre une porte royale : pas d'annonce = pas de sortie de ligne",
+      "Les piliers et 2e lignes au cœur du rideau anticipent la mise en action un demi-temps avant l'éjection pour ne pas subir 2m de retard",
+      "Freinage maîtrisé (petits appuis de cadrage) à 2m de l'attaquant pour ne pas être pris à contre-pied"
+    ],
+    "success_criteria": "Écart longitudinal maximal entre les 10 défenseurs inférieur à 1,2 mètre sur 9 gels tactiques sur 10."
+  },
+  {
+    "id": "drill-wide-01",
+    "category": "wide_channel_coverage",
+    "title": "Bascule Pendulaire 1er / 3e Rideau & Couverture Couloirs 15m",
+    "duration_min": 22,
+    "intensity": "Haute",
+    "players_involved": "13 Défenseurs (10 en 1er rideau + triangle arrière 11-14-15) vs 14 Attaquants",
+    "equipment": ["Terrain complet largeur 70m", "2 jeux de chasubles", "6 ballons"],
+    "objective": "Sécuriser les extérieurs (couloirs des 15m et ailes) lors des renversements après 3 temps de jeu sans étirer excessivement le premier rideau.",
+    "setup": "Terrain complet en largeur (70m) entre les 22m et la ligne médiane. Départ sur regroupement proche du couloir des 15m droit.",
+    "instructions": "1. L'attaque enchaîne 2 temps de fixation fermés puis ouvre grand côté en double passe sautée ou jeu au pied rasant.\n2. L'ailier opposé (#11) monte s'intégrer en bout de premier rideau sur appel de l'arrière (#15) qui coulisse pour couvrir le champ profond.\n3. L'ailier côté fermé (#14) décroche en couverture pendulaire dès que le ballon franchit l'axe médian du ruck.",
+    "key_coaching_points": [
+      "L'arrière (#15) est le chef d'orchestre : il commande la montée de l'ailier ('Monte 11, je couvre !')",
+      "Ne pas sur-consommer de défenseurs au point de fixation fermé (maximum 2 gardes côté petit côté)",
+      "Glissade collective en diagonale vers la touche pour utiliser la ligne de touche comme défenseur supplémentaire"
+    ],
+    "success_criteria": "Couverture systématique du couloir des 5m extérieur sans brèche > 5m entre le #13 et l'ailier monté."
+  },
+  {
+    "id": "drill-transition-01",
+    "category": "transition_fatigue",
+    "title": "Défense Haute Intensité en Surnombre Adverse (9 vs 12 sous Cardio)",
+    "duration_min": 20,
+    "intensity": "Très Haute (Simulation Fin de Mi-Temps)",
+    "players_involved": "9 Défenseurs vs 12 Attaquants + 3 Jokers de rotation",
+    "equipment": ["Plots zones d'essai", "Boucliers légers", "Chronomètre blocs 90s"],
+    "objective": "Maintenir la lucidité de communication, l'espacement homogène et la vitesse de replacement malgré la dette d'oxygène (minutes 30-40 et 65-80).",
+    "setup": "Terrain 50m x 30m. Blocs continus de 90 secondes de jeu effectif sans arrêt (le coach réinjecte immédiatement un nouveau ballon à chaque ballon mort).",
+    "instructions": "1. Pré-fatigue initiale : 15 secondes de burpees / contacts boucliers au sol pour les 9 défenseurs.\n2. Au sifflet, 90 secondes de défense continue face à 12 attaquants frais qui alternent pénétration axe et attaque large.\n3. L'objectif du rideau en infériorité n'est pas de monter en flèche mais de contrôler l'espace (glissade connectée) jusqu'à ralentir le ruck ou pousser en touche.",
+    "key_coaching_points": [
+      "Sous fatigue, la voix remplace les jambes : doubler le volume des annonces de glissade ('Glisse ! Glisse !')",
+      "Interdiction absolue de s'isoler : mieux vaut reculer connecté de 3m que céder une brèche franche de 6m dans l'axe",
+      "Respiration active et prise d'information dès la phase de recul vers la ligne de hors-jeu"
+    ],
+    "success_criteria": "Zéro franchissement axial franc concédé pendant les 3 blocs de 90 secondes malgré le déficit numérique de 3 joueurs."
+  },
+  {
+    "id": "drill-realign-03",
+    "category": "realignment_speed",
+    "title": "Cellule Garde-Intérieur-Extérieur (Verrouillage Postes 1-2-3 Autour du Ruck)",
+    "duration_min": 15,
+    "intensity": "Modérée à Haute",
+    "players_involved": "6 Avants + #9 Défensif par atelier (2 ateliers simultanés)",
+    "equipment": ["2 tapis de plaquage", "6 plots repères 1m / 3m / 5m", "Ballons"],
+    "objective": "Automatiser l'installation instantanée (< 2,0s) des 3 premiers défenseurs autour du ruck pour permettre au reste de la ligne de s'aligner sans flotter.",
+    "setup": "Couloir axial de 20m x 20m. Plots posés à 1m (Poste 1 / Garde), 3,5m (Poste 2) et 7m (Poste 3) de part et d'autre du point d'impact.",
+    "instructions": "1. Deux joueurs plaquent le porteur sur le tapis.\n2. Les trois défenseurs les plus proches identifient et verrouillent instantanément Poste 1, Poste 2 et Poste 3 des deux côtés en annonçant fort leur poste ('1 Gauche !', '2 Gauche !', '1 Droite !').\n3. Le #9 ou leader axial vérifie l'équilibre gauche/droite et commande l'ajustement d'un joueur d'un côté à l'autre ('Bascule un à droite !').",
+    "key_coaching_points": [
+      "Tant que le Poste 1 n'est pas en place, toute la ligne extérieure hésite et flotte vers l'intérieur",
+      "Posture basse, pieds décalés, prêt à absorber un pick-and-go ou à chasser le #9",
+      "Annonce courte, codifiée et non ambiguë"
+    ],
+    "success_criteria": "Postes 1-2-3 installés et annoncés en moins de 2,2 secondes sur 10 impacts consécutifs."
+  },
+  {
+    "id": "drill-spacing-03",
+    "category": "defensive_spacing",
+    "title": "Coulissage Cellule 10-12-13 face aux Leurres Croisés & Redoublements",
+    "duration_min": 18,
+    "intensity": "Moyenne-Haute",
+    "players_involved": "5 Défenseurs (3e ligne aile + 10-12-13-14) vs 7 Attaquants",
+    "equipment": ["Plots couloir 15m-Touche", "Chasubles", "5 ballons"],
+    "objective": "Maintenir un espacement constant (3,8m à 4,5m) au milieu du terrain face aux courses croisées et passes dans le dos.",
+    "setup": "Rectangle de 35m de large (du milieu du terrain à la touche) sur 25m de profondeur.",
+    "instructions": "1. L'attaque lance avec un écran avant (block play) et un #15 intercalé dans la ligne.\n2. Le #10 et le #12 défensifs communiquent le transfert de cible ('Change ! Garde l'intérieur, je prends le dos !') sans se croiser ni ouvrir un trou > 5m.\n3. Le #13 contrôle l'extérieur tant que la passe dans le dos n'est pas déclenchée.",
+    "key_coaching_points": [
+      "Ne jamais mordre à deux sur le joueur leurre avant : un seul défenseur le prend à l'épaule intérieure",
+      "Transfert verbal instantané avant le croisement des courses",
+      "Appuis bas prêts à pousser latéralement dès la passe vers le #15 intercalé"
+    ],
+    "success_criteria": "8 lectures défensives propres sur 10 sans ouverture de brèche > 4,8m entre le #12 et le #13."
+  },
+  {
+    "id": "drill-sync-02",
+    "category": "line_synchronization",
+    "title": "Chasse Contrôlée du #13 (Système Umbrella / Fermeture Extérieure)",
+    "duration_min": 18,
+    "intensity": "Haute",
+    "players_involved": "7 Défenseurs vs 8 Attaquants",
+    "equipment": ["Plots repères de déclenchement", "2 boucliers", "Ballons"],
+    "objective": "Encadrer les montées agressives sur l'extérieur afin qu'elles rabattent l'attaque vers l'intérieur au lieu de créer une cassure isolée.",
+    "setup": "Couloir large de 40m sur 25m. Point de départ sur ruck proche de la ligne des 15m.",
+    "instructions": "1. Lorsque l'attaque arme une passe longue, le #13 peut annoncer 'Ferme !' pour couper la passe extérieure.\n2. Impératif : le #12 doit sprinter simultanément dans la diagonale intérieure du porteur pour fermer la porte interne sous le #13.\n3. Si le #12 est en retard (> 1,5m), le #13 annule sa pointe et bascule en glissade connectée.",
+    "key_coaching_points": [
+      "Prise d'info sur le retard éventuel du #12 avant de déclencher la pointe",
+      "Angle de course extérieur-intérieur (épaules tournées à 45° vers le ruck)",
+      "L'ailier reste en couverture de passe au pied rasante derrière la pointe du #13"
+    ],
+    "success_criteria": "Zéro franchissement dans le dos du chasseur sur 10 tentatives."
+  },
+  {
+    "id": "drill-sync-03",
+    "category": "line_synchronization",
+    "title": "Synchronisation Avants / Charnière sur 1er Temps après Touche",
+    "duration_min": 16,
+    "intensity": "Moyenne-Haute",
+    "players_involved": "12 Défenseurs vs 12 Attaquants",
+    "equipment": ["Plots couloir 5m/15m", "Ballons"],
+    "objective": "Aligner la sortie des avants du couloir des 15m avec la montée du #10 sur premier lancement.",
+    "setup": "Départ sur alignement touche simulé à 5 joueurs sur la ligne des 40m.",
+    "instructions": "1. Dès que le ballon quitte l'alignement vers le #9 adverse, le dernier sauteur et le #8 sortent du couloir pour se mettre à hauteur exacte du #10.\n2. Montée collective sur 6m jusqu'à la ligne d'avantage avant le contact.",
+    "key_coaching_points": [
+      "Le #10 ne part pas avant que son garde intérieur (#7 ou #8) ait verrouillé son épaule interne",
+      "Regard haut sur les hanches du #10 attaquant",
+      "Ligne plate parallèle à la ligne d'en-but"
+    ],
+    "success_criteria": "Décalage longitudinal entre #8 et #10 inférieur à 1,0m au moment de la réception adverse."
+  },
+  {
+    "id": "drill-transition-02",
+    "category": "wide_channel_coverage",
+    "title": "Replacement sur Jeu au Pied de Pression & Contre-Attaque Rideau",
+    "duration_min": 18,
+    "intensity": "Haute",
+    "players_involved": "12 Défenseurs vs 12 Attaquants",
+    "equipment": ["Terrain 60m x 50m", "Chasubles", "6 ballons"],
+    "objective": "Reformer une ligne défensive de 10 joueurs connectés en moins de 4 secondes après une relance adverse depuis le champ profond.",
+    "setup": "Le coach tape un coup de pied long vers le triangle arrière attaquant (11-14-15) qui relance immédiatement vers une zone libre.",
+    "instructions": "1. Les joueurs de la ligne de chasse s'alignent sur le chasseur le plus rapide (interdiction de chasser en V désordonné).\n2. Au premier ruck de relance, bascule instantanée entre le côté fermé (2 joueurs) et le grand côté (8 joueurs).",
+    "key_coaching_points": [
+      "La ligne de chasse au pied est le premier rideau défensif : pas de sprinteur isolé 8m devant les avants",
+      "Communication du #15 en fond de terrain qui guide le coulissage latéral du rideau avant",
+      "Verrouillage des intervalles à 4,2m maximum sur la largeur"
+    ],
+    "success_criteria": "Rideau de chasse aligné (< 1,5m de décalage) et ruck suivant couvert en moins de 3,5 secondes."
+  }
+]

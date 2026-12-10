@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+
+# Node / Next.js
+node_modules/
+frontend/.next/
+frontend/out/
+npm-debug.log*
+
+# Environment
+.env
+!.env.example
+
+# Vision temporary files & weights
+/tmp/
+*.mp4
+!worker_cv/data/*.json
+yolo*.pt
+*.onnx
+
+# Docker volumes
+postgres_data/
+redis_data/

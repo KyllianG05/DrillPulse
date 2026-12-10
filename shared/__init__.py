@@ -1,0 +1,51 @@
+"""DrillPulse shared contracts and rugby tactical geometry constants."""
+
+from shared.constants import (
+    CELERY_ANALYZE_MATCH_TASK,
+    DEFAULT_DESYNC_THRESHOLD_M,
+    DEFAULT_GAP_THRESHOLD_M,
+    DEFAULT_MIN_ALIGNED_DEFENDERS,
+    DEFAULT_REALIGNMENT_BENCHMARK_SEC,
+    DEFAULT_SAMPLE_FPS,
+    PITCH_LENGTH_METERS,
+    PITCH_WIDTH_METERS,
+    MatchStatus,
+)
+from shared.contracts import (
+    BreachZone2D,
+    DefensiveGapEvent,
+    DefensiveLineMetrics,
+    DesyncRushEvent,
+    DiagnosticMetricsPayload,
+    MatchMetricsBundle,
+    PitchSnapshot2D,
+    PlayerNode2D,
+    PrescribedDrillPayload,
+    RealignmentSpeedMetrics,
+    SlowRealignmentPhase,
+    TrainingPrescriptionPayload,
+)
+
+__all__ = [
+    "CELERY_ANALYZE_MATCH_TASK",
+    "DEFAULT_DESYNC_THRESHOLD_M",
+    "DEFAULT_GAP_THRESHOLD_M",
+    "DEFAULT_MIN_ALIGNED_DEFENDERS",
+    "DEFAULT_REALIGNMENT_BENCHMARK_SEC",
+    "DEFAULT_SAMPLE_FPS",
+    "PITCH_LENGTH_METERS",
+    "PITCH_WIDTH_METERS",
+    "MatchStatus",
+    "BreachZone2D",
+    "DefensiveGapEvent",
+    "DefensiveLineMetrics",
+    "DesyncRushEvent",
+    "DiagnosticMetricsPayload",
+    "MatchMetricsBundle",
+    "PitchSnapshot2D",
+    "PlayerNode2D",
+    "PrescribedDrillPayload",
+    "RealignmentSpeedMetrics",
+    "SlowRealignmentPhase",
+    "TrainingPrescriptionPayload",
+]
