@@ -177,7 +177,20 @@ def resolve_video_source(
     # Build FFmpeg HTTP Range extraction windows:
     # 1) If user passed `#t=12:02`, analyze a crisp 30-second tactical sequence starting right at 12:02!
     # 2) If user pasted full match link without `#t=`, sample 4 tactical 8-second windows across both halves on CPU
-    if start_ts is not None:
+    if clip_window_sec > 180.0:
+        # Coverage mode (e.g. "first 10 minutes"): one 12s sample every 60s from the start point.
+        base = start_ts if start_ts is not None else 0.0
+        end = base + clip_window_sec
+        if duration_sec:
+            end = min(end, duration_sec - 5.0)
+        segments = []
+        t = base
+        while t + 12.0 <= end:
+            segments.append((round(t, 1), 12.0))
+            t += 60.0
+        if not segments:
+            segments = [(max(0.0, base), 12.0)]
+    elif start_ts is not None:
         safe_start = start_ts
         if duration_sec and safe_start >= duration_sec - 5.0:
             safe_start = max(0.0, duration_sec - clip_window_sec)

@@ -193,6 +193,7 @@ export function QuickMatchSubmit({ onMatchCreated }: QuickMatchSubmitProps) {
             <option value={30}>30s</option>
             <option value={60}>60s</option>
             <option value={90}>90s</option>
+            <option value={600}>10 premières minutes (1 extrait/min)</option>
           </select>
         </div>
 

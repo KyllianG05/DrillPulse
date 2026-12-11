@@ -79,7 +79,7 @@ def _run_real_video_cv_pipeline(
     try:
         device = detect_compute_device()
         on_cpu = device == "cpu"
-        window_sec = float(max(15, min(180, clip_duration_sec)))
+        window_sec = float(max(15, min(600, clip_duration_sec)))
 
         update_match_progress(
             match_id,
