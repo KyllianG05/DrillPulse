@@ -1,10 +1,11 @@
-"""YOLOv11 + ByteTrack player detection, multi-frame ID tracking, and K-Means jersey clustering."""
+"""YOLOv11 + ByteTrack Full-HD player tracking, grass-masked full-kit clustering, referee filtering & pan homography."""
 
 from __future__ import annotations
 
 import logging
+from collections import defaultdict
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
@@ -22,6 +23,7 @@ try:
 except ImportError:  # pragma: no cover
     YOLO = None  # type: ignore[assignment,misc]
 
+from pipeline.homography import PitchFrameGeometry, PitchHomography, detect_pitch_geometry
 from pipeline.preprocessor import SampledFrame
 
 logger = logging.getLogger("drillpulse.cv.tracker")
@@ -44,14 +46,15 @@ RUGBY_ROLES_15: dict[int, str] = {
     15: "Arrière",
 }
 
-YOLO11N_RELEASE_URL = (
-    "https://github.com/ultralytics/assets/releases/download/v8.3.0/yolo11n.pt"
-)
+YOLO11_RELEASE_URLS: dict[str, str] = {
+    "yolo11n.pt": "https://github.com/ultralytics/assets/releases/download/v8.3.0/yolo11n.pt",
+    "yolo11s.pt": "https://github.com/ultralytics/assets/releases/download/v8.3.0/yolo11s.pt",
+}
 
 
 @dataclass
 class TrackedPersonPixel:
-    """Single player detection in camera pixel coordinates before homography projection."""
+    """Single rugby player detection in camera pixel coordinates before homography projection."""
 
     track_id: int
     jersey_number: int
@@ -64,8 +67,18 @@ class TrackedPersonPixel:
 
 
 @dataclass
+class OfficialPersonPixel:
+    """Detected match official (referee / touch judge / water carrier in high-vis vest) excluded from teams."""
+
+    label: str
+    foot_u: float
+    foot_v: float
+    bbox_xyxy: tuple[float, float, float, float]
+
+
+@dataclass
 class FrameTrackDetections:
-    """Tracked players on a single sampled frame."""
+    """Tracked players, match officials, and camera-pan homography on a single sampled frame."""
 
     frame_index: int
     match_second: float
@@ -76,6 +89,27 @@ class FrameTrackDetections:
     ruck_uv: tuple[float, float]
     players: list[TrackedPersonPixel]
     frame_path: Path | None = None
+    officials: list[OfficialPersonPixel] = field(default_factory=list)
+    frame_homography: PitchHomography | None = None
+    near_touchline_ab: tuple[float, float] | None = None
+    defense_kit_hex: str | None = None
+    attack_kit_hex: str | None = None
+    is_active_play: bool = True
+
+
+@dataclass
+class _RawCandidateBox:
+    """Intermediate per-frame detection prior to global clip-wide kit clustering."""
+
+    seg_id: int
+    track_id: int
+    bbox: np.ndarray
+    conf: float
+    foot_u: float
+    foot_v: float
+    kit_feat: np.ndarray
+    torso_bgr: np.ndarray
+    hi_vis_official_cand: bool
 
 
 def detect_compute_device() -> str:
@@ -88,65 +122,174 @@ def detect_compute_device() -> str:
     return "cpu"
 
 
-def _extract_torso_lab_color(frame_bgr: np.ndarray, bbox_xyxy: np.ndarray) -> np.ndarray:
-    """Extract mean CIE-Lab color vector from the upper torso of a player bounding box."""
+def _sample_kit_zone(
+    frame_bgr: np.ndarray,
+    bbox_xyxy: np.ndarray,
+    grass_lab: np.ndarray,
+    rx1: float,
+    rx2: float,
+    ry1: float,
+    ry2: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """
+    Extract grass-masked median (CIE-Lab, HSV, BGR) from a body sub-region (torso or shorts).
+    Masks out stadium turf pixels using both HSV green bounds and CIE-Lab distance to frame grass.
+    """
     h_img, w_img = frame_bgr.shape[:2]
     x1, y1, x2, y2 = [int(round(v)) for v in bbox_xyxy]
     bw = max(1, x2 - x1)
     bh = max(1, y2 - y1)
 
-    tx1 = max(0, min(w_img - 1, x1 + int(0.22 * bw)))
-    tx2 = max(tx1 + 1, min(w_img, x2 - int(0.22 * bw)))
-    ty1 = max(0, min(h_img - 1, y1 + int(0.16 * bh)))
-    ty2 = max(ty1 + 1, min(h_img, y1 + int(0.54 * bh)))
+    cx1 = max(0, min(w_img - 1, x1 + int(rx1 * bw)))
+    cx2 = max(cx1 + 1, min(w_img, x1 + int(rx2 * bw)))
+    cy1 = max(0, min(h_img - 1, y1 + int(ry1 * bh)))
+    cy2 = max(cy1 + 1, min(h_img, y1 + int(ry2 * bh)))
 
-    crop = frame_bgr[ty1:ty2, tx1:tx2]
+    crop = frame_bgr[cy1:cy2, cx1:cx2]
     if crop.size == 0:
-        return np.array([128.0, 128.0, 128.0], dtype=np.float32)
+        return (
+            np.array([64.0, 128.0, 128.0], dtype=np.float32),
+            np.array([0.0, 0.0, 64.0], dtype=np.float32),
+            np.array([64.0, 64.0, 64.0], dtype=np.float32),
+        )
 
-    lab = cv2.cvtColor(crop, cv2.COLOR_BGR2LAB)
-    return np.mean(lab.reshape(-1, 3), axis=0).astype(np.float32)
+    hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV).reshape(-1, 3).astype(np.float32)
+    lab = cv2.cvtColor(crop, cv2.COLOR_BGR2LAB).reshape(-1, 3).astype(np.float32)
+    bgr = crop.reshape(-1, 3).astype(np.float32)
+
+    is_green = ((hsv[:, 0] >= 27.0) & (hsv[:, 0] <= 96.0) & (hsv[:, 1] >= 28.0)) | (
+        bgr[:, 1] > np.maximum(bgr[:, 0], bgr[:, 2]) + 7.0
+    )
+    dist_grass = np.linalg.norm(lab - grass_lab[None, :], axis=1)
+    non_grass = (~is_green) & (dist_grass > 16.0)
+    if int(np.sum(non_grass)) < max(5, int(0.08 * len(lab))):
+        non_grass = ~is_green
+
+    valid_lab = lab[non_grass] if np.any(non_grass) else lab
+    valid_hsv = hsv[non_grass] if np.any(non_grass) else hsv
+    valid_bgr = bgr[non_grass] if np.any(non_grass) else bgr
+
+    return (
+        np.median(valid_lab, axis=0).astype(np.float32),
+        np.median(valid_hsv, axis=0).astype(np.float32),
+        np.median(valid_bgr, axis=0).astype(np.float32),
+    )
 
 
-def _spatial_role_label(foot_v: float, h_img: int, team: Literal["defense", "attack"]) -> str:
-    """Assign truthful spatial pitch channel role when shirt OCR is unavailable on wide shots."""
+def _extract_kit_descriptor(
+    frame_bgr: np.ndarray,
+    bbox_xyxy: np.ndarray,
+    grass_lab: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, bool]:
+    """
+    Build a 6D chroma-weighted uniform kit descriptor [Torso Lab + Shorts Lab] and flag
+    candidate high-visibility referee / touch-judge vests (neon pink/magenta or fluorescent yellow).
+    """
+    t_lab, t_hsv, t_bgr = _sample_kit_zone(frame_bgr, bbox_xyxy, grass_lab, 0.22, 0.78, 0.14, 0.46)
+    s_lab, _, _ = _sample_kit_zone(frame_bgr, bbox_xyxy, grass_lab, 0.24, 0.76, 0.48, 0.68)
+
+    kit_feat = np.array(
+        [
+            t_lab[0] * 0.35,
+            t_lab[1] * 1.45,
+            t_lab[2] * 1.15,
+            s_lab[0] * 0.35,
+            s_lab[1] * 1.45,
+            s_lab[2] * 1.15,
+        ],
+        dtype=np.float32,
+    )
+
+    h_val, s_val, v_val = float(t_hsv[0]), float(t_hsv[1]), float(t_hsv[2])
+    is_pink_ref = 138.0 <= h_val <= 174.0 and s_val >= 52.0 and v_val >= 132.0 and float(t_lab[2]) <= 131.0
+    is_yellow_bib = 18.0 <= h_val <= 36.0 and s_val >= 95.0 and v_val >= 145.0 and float(t_lab[2]) >= 152.0
+    return kit_feat, t_bgr, bool(is_pink_ref or is_yellow_bib)
+
+
+def _bgr_to_hex(bgr: np.ndarray) -> str:
+    b = int(np.clip(round(float(bgr[0])), 0, 255))
+    g = int(np.clip(round(float(bgr[1])), 0, 255))
+    r = int(np.clip(round(float(bgr[2])), 0, 255))
+    return f"#{r:02x}{g:02x}{b:02x}"
+
+
+def _spatial_role_label(y_meters: float, team: Literal["defense", "attack"]) -> str:
+    """Assign truthful lateral pitch channel role from rectified Y meter coordinate (0..70m)."""
     prefix = "Rideau" if team == "defense" else "Ligne Att."
-    ratio = foot_v / max(1.0, float(h_img))
-    if ratio < 0.44:
+    if y_meters < 15.0:
         return f"{prefix} Couloir Gauche"
-    if ratio < 0.54:
+    if y_meters < 28.0:
         return f"{prefix} Centre-Gauche"
-    if ratio < 0.68:
+    if y_meters <= 42.0:
         return f"{prefix} Axe Central"
-    if ratio < 0.82:
+    if y_meters <= 55.0:
         return f"{prefix} Centre-Droit"
     return f"{prefix} Couloir Droit"
 
 
+def _estimate_breakdown_uv(
+    def_pts: list[TrackedPersonPixel],
+    att_pts: list[TrackedPersonPixel],
+    homography: PitchHomography,
+    default_uv: tuple[float, float],
+) -> tuple[tuple[float, float], tuple[float, float]]:
+    """Locate the highest-density contact/ruck zone between defense and attack in metric space."""
+    all_pts = def_pts + att_pts
+    if len(all_pts) < 3:
+        return default_uv, default_uv
+
+    uv_arr = np.array([(p.foot_u, p.foot_v) for p in all_pts], dtype=np.float32)
+    xy_arr = homography.pixels_to_meters(uv_arr)
+
+    if def_pts and att_pts:
+        n_def = len(def_pts)
+        def_xy = xy_arr[:n_def]
+        att_xy = xy_arr[n_def:]
+        # Score each player by count of total nearby players (<5m) + proximity to opposing team
+        best_score = -1e9
+        best_idx = 0
+        for i in range(len(all_pts)):
+            dists_all = np.linalg.norm(xy_arr - xy_arr[i], axis=1)
+            local_density = float(np.sum(dists_all <= 5.2))
+            opp_xy = att_xy if i < n_def else def_xy
+            min_opp_dist = float(np.min(np.linalg.norm(opp_xy - xy_arr[i], axis=1)))
+            score = local_density * 2.5 - min_opp_dist
+            if score > best_score:
+                best_score = score
+                best_idx = i
+        center_xy = xy_arr[best_idx]
+        cluster_mask = np.linalg.norm(xy_arr - center_xy, axis=1) <= 4.8
+        ruck_u, ruck_v = np.median(uv_arr[cluster_mask], axis=0)
+        att_side_sign = 1.0 if np.median(att_xy[:, 0]) >= np.median(def_xy[:, 0]) else -1.0
+        ball_uv = (float(ruck_u + 14.0 * att_side_sign), float(ruck_v))
+        return ball_uv, (float(ruck_u), float(ruck_v))
+
+    med_u, med_v = np.median(uv_arr, axis=0)
+    return (float(med_u + 8.0), float(med_v)), (float(med_u), float(med_v))
+
+
 def _ensure_yolo_weights(requested_name: str) -> str:
     """Resolve local YOLOv11 weights or download via httpx (no external curl binary needed)."""
-    direct = Path(requested_name)
-    if direct.is_file() and direct.stat().st_size > 1_000_000:
-        return str(direct)
+    base_name = Path(requested_name).name
+    if base_name not in YOLO11_RELEASE_URLS:
+        base_name = "yolo11n.pt"
 
-    bundled = Path("/app/yolo11n.pt")
-    if bundled.is_file() and bundled.stat().st_size > 1_000_000:
-        return str(bundled)
-
-    cache_path = Path("/tmp/Ultralytics/yolo11n.pt")
-    if cache_path.is_file() and cache_path.stat().st_size > 5_000_000:
-        return str(cache_path)
+    for candidate in (Path(requested_name), Path(f"/app/{base_name}"), Path(f"/tmp/Ultralytics/{base_name}")):
+        if candidate.is_file() and candidate.stat().st_size > 5_000_000:
+            return str(candidate)
 
     import httpx
 
+    cache_path = Path(f"/tmp/Ultralytics/{base_name}")
     cache_path.parent.mkdir(parents=True, exist_ok=True)
-    logger.info("Downloading YOLOv11 weights via httpx to %s...", cache_path)
+    url = YOLO11_RELEASE_URLS[base_name]
+    logger.info("Downloading YOLOv11 weights (%s) via httpx to %s...", base_name, cache_path)
 
     content: bytes | None = None
     for verify_tls in (True, False):
         try:
-            with httpx.Client(follow_redirects=True, timeout=30.0, verify=verify_tls) as client:
-                resp = client.get(YOLO11N_RELEASE_URL)
+            with httpx.Client(follow_redirects=True, timeout=40.0, verify=verify_tls) as client:
+                resp = client.get(url)
                 resp.raise_for_status()
                 content = resp.content
                 break
@@ -164,20 +307,22 @@ def _ensure_yolo_weights(requested_name: str) -> str:
 
 
 class RugbyPlayerTracker:
-    """YOLOv11 + ByteTrack multi-object tracker tailored for panoramic Veo rugby footage."""
+    """Full-HD YOLOv11 + ByteTrack tracker with grass/touchline filtering and global 2-team kit clustering."""
 
     def __init__(
         self,
         model_name: str = "yolo11n.pt",
-        conf_threshold: float = 0.16,
-        imgsz: int = 960,
+        conf_threshold: float = 0.10,
+        imgsz: int = 1536,
         defense_side: str = "auto",
     ) -> None:
-        self.model_name = model_name
+        self.device = detect_compute_device()
+        # Use yolo11s on GPU or when explicitly requested; yolo11n @ 1536px on CPU gives 30+ detections in 0.8s/frame
+        effective_model = "yolo11s.pt" if (self.device != "cpu" and model_name == "yolo11n.pt") else model_name
+        self.model_name = effective_model
         self.conf_threshold = conf_threshold
         self.imgsz = imgsz
         self.defense_side = defense_side
-        self.device = detect_compute_device()
         self._model: Any = None
 
     def _get_model(self) -> Any:
@@ -185,7 +330,7 @@ class RugbyPlayerTracker:
             raise RuntimeError("Ultralytics YOLOv11 is required for live video inference.")
         if self._model is None:
             weights_path = _ensure_yolo_weights(self.model_name)
-            logger.info("Loading Ultralytics model '%s' on device=%s...", weights_path, self.device)
+            logger.info("Loading Ultralytics model '%s' (imgsz=%d) on device=%s...", weights_path, self.imgsz, self.device)
             self._model = YOLO(weights_path)
         return self._model
 
@@ -194,14 +339,37 @@ class RugbyPlayerTracker:
         sampled_frames: list[SampledFrame],
         progress_callback: Callable[[int, int, str], None] | None = None,
     ) -> list[FrameTrackDetections]:
-        """Run YOLOv11 + ByteTrack on person class (COCO ID 0) across sampled 5 FPS frames."""
+        """
+        Two-stage tracking & global team kit separation across 5 FPS Full-HD frames:
+        Stage 1: YOLOv11@1536 + ByteTrack + white-touchline off-field removal + referee/bib detection.
+        Stage 2: Clip-wide 2-team kit clustering (Torso + Shorts CIE-Lab) with track_id temporal voting.
+        """
         model = self._get_model()
-        tracked_sequence: list[FrameTrackDetections] = []
         total_frames = len(sampled_frames)
-        prev_sec = -999.0
+        if total_frames == 0:
+            return []
 
-        # Keep stable jersey color centroid assignment across consecutive frames
-        locked_def_lab: np.ndarray | None = None
+        per_frame_raw: list[
+            tuple[
+                SampledFrame,
+                int,
+                PitchFrameGeometry,
+                PitchHomography,
+                tuple[float, float] | None,
+                list[_RawCandidateBox],
+                list[OfficialPersonPixel],
+            ]
+        ] = []
+
+        all_player_kit_feats: list[np.ndarray] = []
+        track_kit_history: dict[tuple[int, int], list[np.ndarray]] = defaultdict(list)
+
+        seg_id = 0
+        prev_sec = -999.0
+        cached_geom: PitchFrameGeometry | None = None
+        ema_v_far: float | None = None
+        ema_k_trans: float = 0.0
+        ema_touch_ab: tuple[float, float] | None = None
 
         for idx, s_frame in enumerate(sampled_frames):
             frame_bgr = cv2.imread(str(s_frame.file_path))
@@ -209,143 +377,368 @@ class RugbyPlayerTracker:
                 continue
 
             h_img, w_img = frame_bgr.shape[:2]
-            min_pitch_foot_v = 0.35 * float(h_img)  # Exclude spectators in elevated stands
+            is_segment_jump = (s_frame.match_second - prev_sec) > 1.8
+            if is_segment_jump:
+                seg_id += 1
+                cached_geom = None
+                ema_v_far = None
+                ema_k_trans = 0.0
+                ema_touch_ab = None
+            prev_sec = s_frame.match_second
+
+            if cached_geom is None or (idx % 3 == 0):
+                cached_geom = detect_pitch_geometry(frame_bgr)
+            geom = cached_geom
 
             results = model.track(
                 source=frame_bgr,
                 tracker="bytetrack.yaml",
                 classes=[0],
                 conf=self.conf_threshold,
+                iou=0.70,
                 imgsz=self.imgsz,
-                persist=True,
+                max_det=65,
+                persist=not is_segment_jump,
                 device=self.device,
                 verbose=False,
             )
 
-            raw_boxes: list[tuple[int, np.ndarray, float, np.ndarray]] = []
+            raw_xyxy = np.empty((0, 4), dtype=np.float32)
+            raw_confs = np.empty((0,), dtype=np.float32)
+            raw_ids = np.empty((0,), dtype=np.int32)
+
             if results and results[0].boxes is not None and len(results[0].boxes) > 0:
                 boxes = results[0].boxes
-                xyxy_arr = boxes.xyxy.cpu().numpy()
-                confs = boxes.conf.cpu().numpy()
-                ids = (
+                raw_xyxy = boxes.xyxy.cpu().numpy()
+                raw_confs = boxes.conf.cpu().numpy()
+                raw_ids = (
                     boxes.id.int().cpu().numpy()
                     if boxes.id is not None
-                    else np.arange(1, len(xyxy_arr) + 1)
-                )
-                for tid, bbox, conf in zip(ids, xyxy_arr, confs):
-                    foot_u = 0.5 * float(bbox[0] + bbox[2])
-                    foot_v = float(bbox[3])
-                    # Exclude grandstand spectators and extreme corner water-carriers/subs standing off-field
-                    if foot_v < min_pitch_foot_v:
-                        continue
-                    if foot_v > 0.96 * h_img and (foot_u < 0.12 * w_img or foot_u > 0.88 * w_img):
-                        continue
-                    color_vec = _extract_torso_lab_color(frame_bgr, bbox)
-                    raw_boxes.append((int(tid), bbox, float(conf), color_vec))
-
-            players: list[TrackedPersonPixel] = []
-            if len(raw_boxes) >= 2:
-                color_matrix = np.vstack([item[3] for item in raw_boxes])
-                kmeans = KMeans(n_clusters=2, n_init=5, random_state=42)
-                labels = kmeans.fit_predict(color_matrix)
-                centers = kmeans.cluster_centers_
-
-                c0_u = [0.5 * (raw_boxes[i][1][0] + raw_boxes[i][1][2]) for i in range(len(raw_boxes)) if labels[i] == 0]
-                c1_u = [0.5 * (raw_boxes[i][1][0] + raw_boxes[i][1][2]) for i in range(len(raw_boxes)) if labels[i] == 1]
-                c0_med = float(np.median(c0_u)) if c0_u else 0.0
-                c1_med = float(np.median(c1_u)) if c1_u else 9999.0
-
-                if locked_def_lab is not None:
-                    d0 = float(np.linalg.norm(centers[0] - locked_def_lab))
-                    d1 = float(np.linalg.norm(centers[1] - locked_def_lab))
-                    def_cluster = 0 if d0 <= d1 else 1
-                elif self.defense_side == "right":
-                    def_cluster = 0 if c0_med >= c1_med else 1
-                    locked_def_lab = centers[def_cluster].copy()
-                elif self.defense_side == "left":
-                    def_cluster = 0 if c0_med <= c1_med else 1
-                    locked_def_lab = centers[def_cluster].copy()
-                else:
-                    # Auto: pick the cluster displaying broader lateral defensive curtain line (larger count / tighter X alignment)
-                    c0_spread_u = float(np.std(c0_u)) if len(c0_u) >= 3 else 999.0
-                    c1_spread_u = float(np.std(c1_u)) if len(c1_u) >= 3 else 999.0
-                    if len(c1_u) >= len(c0_u) + 2 and c1_spread_u < c0_spread_u:
-                        def_cluster = 1
-                    elif len(c0_u) >= len(c1_u) + 2 and c0_spread_u < c1_spread_u:
-                        def_cluster = 0
-                    else:
-                        def_cluster = 0 if c0_med <= c1_med else 1
-                    locked_def_lab = centers[def_cluster].copy()
-
-                # Sort detections from top of screen (far touchline) to bottom (near touchline) so #1..#N follow the line laterally
-                ordered = sorted(
-                    zip(raw_boxes, labels),
-                    key=lambda item: float(item[0][1][3]),
+                    else np.arange(1, len(raw_xyxy) + 1, dtype=np.int32)
                 )
 
-                def_list: list[tuple[int, np.ndarray, float]] = []
-                att_list: list[tuple[int, np.ndarray, float]] = []
+            # Confirm candidate near-touchline has >=74% of detections on the field side above it
+            touch_ab = geom.near_touchline_ab
+            if touch_ab is not None and len(raw_xyxy) >= 6:
+                s_t, b_t = touch_ab
+                above_cnt = sum(
+                    1
+                    for bx in raw_xyxy
+                    if float(bx[3]) <= (s_t * 0.5 * float(bx[0] + bx[2]) + b_t + 12.0)
+                )
+                if above_cnt < 0.74 * len(raw_xyxy):
+                    touch_ab = None
 
-                for (tid, bbox, conf, c_vec), lbl in ordered:
-                    dist_to_center = float(np.linalg.norm(c_vec - centers[lbl]))
-                    if len(raw_boxes) >= 10 and dist_to_center > 33.0:
-                        continue
-                    if int(lbl) == def_cluster:
-                        if len(def_list) < 15:
-                            def_list.append((tid, bbox, conf))
-                    else:
-                        if len(att_list) < 15:
-                            att_list.append((tid, bbox, conf))
-
-                for d_idx, (tid, bbox, conf) in enumerate(def_list, start=1):
-                    fu = float(0.5 * (bbox[0] + bbox[2]))
-                    fv = float(bbox[3])
-                    players.append(
-                        TrackedPersonPixel(
-                            track_id=tid,
-                            jersey_number=d_idx,
-                            role=_spatial_role_label(fv, h_img, "defense"),
-                            team="defense",
-                            foot_u=fu,
-                            foot_v=fv,
-                            confidence=round(conf, 3),
-                            bbox_xyxy=(float(bbox[0]), float(bbox[1]), float(bbox[2]), float(bbox[3])),
-                        )
-                    )
-
-                for a_idx, (tid, bbox, conf) in enumerate(att_list, start=1):
-                    fu = float(0.5 * (bbox[0] + bbox[2]))
-                    fv = float(bbox[3])
-                    players.append(
-                        TrackedPersonPixel(
-                            track_id=tid,
-                            jersey_number=a_idx,
-                            role=_spatial_role_label(fv, h_img, "attack"),
-                            team="attack",
-                            foot_u=fu,
-                            foot_v=fv,
-                            confidence=round(conf, 3),
-                            bbox_xyxy=(float(bbox[0]), float(bbox[1]), float(bbox[2]), float(bbox[3])),
-                        )
-                    )
-
-            if players:
-                def_pts = [p for p in players if p.team == "defense"]
-                att_pts = [p for p in players if p.team == "attack"]
-                if def_pts and att_pts:
-                    med_u = 0.5 * (
-                        float(np.median([p.foot_u for p in def_pts]))
-                        + float(np.median([p.foot_u for p in att_pts]))
-                    )
-                else:
-                    med_u = float(np.median([p.foot_u for p in players]))
-                med_v = float(np.median([p.foot_v for p in players]))
+            # Smooth camera geometry within segment for jitter-free 2D homography
+            v_far_mid = float(np.median(geom.v_far[int(0.2 * w_img) : int(0.8 * w_img)]))
+            if ema_v_far is None:
+                ema_v_far = v_far_mid
+                ema_k_trans = geom.transverse_inv_slope
+                ema_touch_ab = touch_ab
             else:
-                med_u, med_v = 640.0, 460.0
+                ema_v_far = 0.72 * ema_v_far + 0.28 * v_far_mid
+                ema_k_trans = 0.75 * ema_k_trans + 0.25 * geom.transverse_inv_slope
+                if touch_ab is not None and ema_touch_ab is not None:
+                    ema_touch_ab = (
+                        0.72 * ema_touch_ab[0] + 0.28 * touch_ab[0],
+                        0.72 * ema_touch_ab[1] + 0.28 * touch_ab[1],
+                    )
+                elif touch_ab is not None:
+                    ema_touch_ab = touch_ab
 
-            is_segment_jump = (s_frame.match_second - prev_sec) > 2.0
-            prev_sec = s_frame.match_second
-            is_fixation = is_segment_jump or (idx % 18 == 0)
+            frame_homog = PitchHomography.from_frame_geometry(
+                width=w_img,
+                height=h_img,
+                v_far_mid=ema_v_far,
+                near_touchline_ab=ema_touch_ab,
+                transverse_inv_slope=ema_k_trans,
+            )
+
+            candidates: list[_RawCandidateBox] = []
+            for tid, bbox, conf in zip(raw_ids, raw_xyxy, raw_confs):
+                bw = float(bbox[2] - bbox[0])
+                bh = float(bbox[3] - bbox[1])
+                if bh < 13.0 or bw < 5.0 or (bw / max(1.0, bh)) > 1.38:
+                    continue
+
+                foot_u = 0.5 * float(bbox[0] + bbox[2])
+                foot_v = float(bbox[3])
+                ui = int(np.clip(round(foot_u), 0, w_img - 1))
+
+                # 1. Exclude elevated stands & track behind far touchline
+                if foot_v < float(geom.v_far[ui]) + 6.0:
+                    continue
+
+                # 2. Exclude coaches / medics / substitutes standing outside near white touchline
+                active_touch = ema_touch_ab or touch_ab
+                if active_touch is not None:
+                    v_touch = active_touch[0] * foot_u + active_touch[1]
+                    if foot_v > v_touch + 10.0:
+                        continue
+
+                # 3. Exclude people standing on non-grass athletics track / concrete perimeter
+                p_y1 = max(0, int(foot_v) - 12)
+                p_y2 = min(h_img, int(foot_v) + 12)
+                p_x1 = max(0, ui - 15)
+                p_x2 = min(w_img, ui + 15)
+                foot_patch = geom.grass_mask[p_y1:p_y2, p_x1:p_x2]
+                if foot_patch.size > 0 and float(np.mean(foot_patch > 0)) < 0.20:
+                    continue
+
+                kit_feat, torso_bgr, hi_vis_cand = _extract_kit_descriptor(
+                    frame_bgr, bbox, geom.grass_lab
+                )
+                candidates.append(
+                    _RawCandidateBox(
+                        seg_id=seg_id,
+                        track_id=int(tid),
+                        bbox=bbox,
+                        conf=float(conf),
+                        foot_u=foot_u,
+                        foot_v=foot_v,
+                        kit_feat=kit_feat,
+                        torso_bgr=torso_bgr,
+                        hi_vis_official_cand=hi_vis_cand,
+                    )
+                )
+
+            # Separate high-vis match officials (only when <= 3 on pitch so yellow/pink team kits stay intact!)
+            hi_vis_count = sum(1 for c in candidates if c.hi_vis_official_cand)
+            frame_players_raw: list[_RawCandidateBox] = []
+            frame_officials: list[OfficialPersonPixel] = []
+
+            for c in candidates:
+                if c.hi_vis_official_cand and hi_vis_count <= 3 and len(candidates) >= 6:
+                    frame_officials.append(
+                        OfficialPersonPixel(
+                            label="ARB",
+                            foot_u=c.foot_u,
+                            foot_v=c.foot_v,
+                            bbox_xyxy=(
+                                float(c.bbox[0]),
+                                float(c.bbox[1]),
+                                float(c.bbox[2]),
+                                float(c.bbox[3]),
+                            ),
+                        )
+                    )
+                else:
+                    frame_players_raw.append(c)
+                    all_player_kit_feats.append(c.kit_feat)
+                    track_kit_history[(c.seg_id, c.track_id)].append(c.kit_feat)
+
+            per_frame_raw.append(
+                (
+                    s_frame,
+                    seg_id,
+                    geom,
+                    frame_homog,
+                    ema_touch_ab or touch_ab,
+                    frame_players_raw,
+                    frame_officials,
+                )
+            )
+
+            if progress_callback and ((idx + 1) % 20 == 0 or (idx + 1) == total_frames):
+                progress_callback(idx + 1, total_frames, s_frame.timestamp_str)
+
+        # Stage 2: Global Clip-Wide 2-Team Kit Clustering + ByteTrack Temporal Voting
+        if len(all_player_kit_feats) >= 4:
+            feat_matrix = np.vstack(all_player_kit_feats)
+            kmeans = KMeans(n_clusters=2, n_init=12, random_state=42)
+            kmeans.fit(feat_matrix)
+            kit_centers = kmeans.cluster_centers_
+        else:
+            kit_centers = np.array(
+                [
+                    [20.0, 185.0, 145.0, 20.0, 185.0, 145.0],
+                    [50.0, 225.0, 155.0, 45.0, 220.0, 150.0],
+                ],
+                dtype=np.float32,
+            )
+
+        # Assign each (seg_id, track_id) to Kit 0 or Kit 1 via median trajectory descriptor
+        track_cluster_map: dict[tuple[int, int], int] = {}
+        cluster_bgr_samples: dict[int, list[np.ndarray]] = {0: [], 1: []}
+        first_seg_u: dict[int, list[float]] = {0: [], 1: []}
+        first_seg_id = per_frame_raw[0][1] if per_frame_raw else 1
+
+        for (s_id, t_id), feats in track_kit_history.items():
+            med_feat = np.median(np.vstack(feats), axis=0)
+            d0 = float(np.linalg.norm(med_feat - kit_centers[0]))
+            d1 = float(np.linalg.norm(med_feat - kit_centers[1]))
+            track_cluster_map[(s_id, t_id)] = 0 if d0 <= d1 else 1
+
+        for _, s_id, _, _, _, p_list, _ in per_frame_raw:
+            for c in p_list:
+                cl = track_cluster_map.get((c.seg_id, c.track_id), 0)
+                cluster_bgr_samples[cl].append(c.torso_bgr)
+                if s_id == first_seg_id:
+                    first_seg_u[cl].append(c.foot_u)
+
+        kit0_bgr = (
+            np.median(np.vstack(cluster_bgr_samples[0]), axis=0)
+            if cluster_bgr_samples[0]
+            else np.array([40.0, 40.0, 40.0])
+        )
+        kit1_bgr = (
+            np.median(np.vstack(cluster_bgr_samples[1]), axis=0)
+            if cluster_bgr_samples[1]
+            else np.array([45.0, 45.0, 190.0])
+        )
+
+        # Determine which global kit cluster corresponds to the analyzed team ("defense")
+        u0_med = float(np.median(first_seg_u[0])) if first_seg_u[0] else 0.0
+        u1_med = float(np.median(first_seg_u[1])) if first_seg_u[1] else 9999.0
+        lum0 = float(kit_centers[0, 0] + kit_centers[0, 3])
+        lum1 = float(kit_centers[1, 0] + kit_centers[1, 3])
+        chroma0 = float(np.hypot(kit_centers[0, 1] / 1.45 - 128.0, kit_centers[0, 2] / 1.15 - 128.0))
+        chroma1 = float(np.hypot(kit_centers[1, 1] / 1.45 - 128.0, kit_centers[1, 2] / 1.15 - 128.0))
+
+        if self.defense_side == "left":
+            def_cluster = 0 if u0_med <= u1_med else 1
+        elif self.defense_side == "right":
+            def_cluster = 0 if u0_med >= u1_med else 1
+        elif self.defense_side == "dark_kit":
+            def_cluster = 0 if (lum0 - 0.35 * chroma0) <= (lum1 - 0.35 * chroma1) else 1
+        elif self.defense_side == "vivid_kit":
+            def_cluster = 0 if (lum0 + 0.85 * chroma0) >= (lum1 + 0.85 * chroma1) else 1
+        else:
+            # Auto: pick the team on the left of the opening sequence (or broader lateral spread)
+            def_cluster = 0 if u0_med <= u1_med else 1
+
+        def_kit_hex = _bgr_to_hex(kit0_bgr if def_cluster == 0 else kit1_bgr)
+        att_kit_hex = _bgr_to_hex(kit1_bgr if def_cluster == 0 else kit0_bgr)
+
+        logger.info(
+            "Global 2-team kit separation complete: defense_cluster=%d (kit=%s) vs attack (kit=%s) [mode=%s]",
+            def_cluster,
+            def_kit_hex,
+            att_kit_hex,
+            self.defense_side,
+        )
+
+        # Stage 3: Build per-frame tracked players, metric motion activity, and ruck fixation points
+        tracked_sequence: list[FrameTrackDetections] = []
+        prev_track_xy: dict[tuple[int, int], tuple[float, float]] = {}
+        prev_frame_sec = -999.0
+        last_fixation_sec = -999.0
+
+        for s_frame, s_id, geom, frame_homog, active_touch, p_list, officials in per_frame_raw:
+            dt = s_frame.match_second - prev_frame_sec
+            if dt > 1.8 or dt <= 0.0:
+                prev_track_xy.clear()
+
+            # Project candidate feet to rectified metric pitch for lateral ordering & velocity estimation
+            players: list[TrackedPersonPixel] = []
+            def_cands: list[tuple[_RawCandidateBox, float, float]] = []
+            att_cands: list[tuple[_RawCandidateBox, float, float]] = []
+            frame_speeds_mps: list[float] = []
+
+            if p_list:
+                uv_pts = [(c.foot_u, c.foot_v) for c in p_list]
+                xy_pts = frame_homog.pixels_to_meters(uv_pts)
+                for c, (xm, ym) in zip(p_list, xy_pts):
+                    key = (c.seg_id, c.track_id)
+                    if key in prev_track_xy and 0.05 <= dt <= 1.5:
+                        px, py = prev_track_xy[key]
+                        spd = float(np.hypot(float(xm) - px, float(ym) - py)) / dt
+                        if spd <= 11.5:
+                            frame_speeds_mps.append(spd)
+                    prev_track_xy[key] = (float(xm), float(ym))
+
+                    cl = track_cluster_map.get(key, 0)
+                    if cl == def_cluster:
+                        def_cands.append((c, float(xm), float(ym)))
+                    else:
+                        att_cands.append((c, float(xm), float(ym)))
+
+            # Sort laterally from far touchline (top, small Y) to near touchline (bottom, large Y)
+            def_cands.sort(key=lambda item: item[2])
+            att_cands.sort(key=lambda item: item[2])
+
+            # Keep up to 15 highest-confidence players per team on pitch (rugby union 15v15 law)
+            if len(def_cands) > 15:
+                top_def = set(
+                    id(x[0]) for x in sorted(def_cands, key=lambda it: it[0].conf, reverse=True)[:15]
+                )
+                def_cands = [it for it in def_cands if id(it[0]) in top_def]
+            if len(att_cands) > 15:
+                top_att = set(
+                    id(x[0]) for x in sorted(att_cands, key=lambda it: it[0].conf, reverse=True)[:15]
+                )
+                att_cands = [it for it in att_cands if id(it[0]) in top_att]
+
+            def_nodes_px: list[TrackedPersonPixel] = []
+            for d_idx, (c, _xm, ym) in enumerate(def_cands, start=1):
+                node = TrackedPersonPixel(
+                    track_id=c.track_id,
+                    jersey_number=d_idx,
+                    role=_spatial_role_label(ym, "defense"),
+                    team="defense",
+                    foot_u=c.foot_u,
+                    foot_v=c.foot_v,
+                    confidence=round(c.conf, 3),
+                    bbox_xyxy=(
+                        float(c.bbox[0]),
+                        float(c.bbox[1]),
+                        float(c.bbox[2]),
+                        float(c.bbox[3]),
+                    ),
+                )
+                def_nodes_px.append(node)
+                players.append(node)
+
+            att_nodes_px: list[TrackedPersonPixel] = []
+            for a_idx, (c, _xm, ym) in enumerate(att_cands, start=1):
+                node = TrackedPersonPixel(
+                    track_id=c.track_id,
+                    jersey_number=a_idx,
+                    role=_spatial_role_label(ym, "attack"),
+                    team="attack",
+                    foot_u=c.foot_u,
+                    foot_v=c.foot_v,
+                    confidence=round(c.conf, 3),
+                    bbox_xyxy=(
+                        float(c.bbox[0]),
+                        float(c.bbox[1]),
+                        float(c.bbox[2]),
+                        float(c.bbox[3]),
+                    ),
+                )
+                att_nodes_px.append(node)
+                players.append(node)
+
+            median_speed = float(np.median(frame_speeds_mps)) if len(frame_speeds_mps) >= 3 else 1.6
+            is_active_play = median_speed >= 1.05
+
+            ball_uv, ruck_uv = _estimate_breakdown_uv(
+                def_nodes_px,
+                att_nodes_px,
+                frame_homog,
+                default_uv=(0.5 * geom.width, 0.62 * geom.height),
+            )
+
+            # Detect genuine ruck / breakdown fixation points (contact cluster + active motion transition)
+            ruck_xy = frame_homog.pixels_to_meters([ruck_uv])[0]
+            near_ruck_count = sum(
+                1
+                for _, xm, ym in (def_cands + att_cands)
+                if float(np.hypot(xm - float(ruck_xy[0]), ym - float(ruck_xy[1]))) <= 4.6
+            )
+            is_fixation = False
+            if is_active_play and near_ruck_count >= 4 and (s_frame.match_second - last_fixation_sec) >= 4.2:
+                is_fixation = True
+                last_fixation_sec = s_frame.match_second
+
+            if not is_active_play:
+                phase_ctx = "Phase statique (Touche / Mêlée / Arrêt)"
+            elif near_ruck_count >= 5:
+                phase_ctx = "Sortie de ruck — Jeu courant"
+            else:
+                phase_ctx = "Jeu courant — Rideau en mouvement"
+
+            prev_frame_sec = s_frame.match_second
 
             tracked_sequence.append(
                 FrameTrackDetections(
@@ -353,15 +746,18 @@ class RugbyPlayerTracker:
                     match_second=s_frame.match_second,
                     timestamp_str=s_frame.timestamp_str,
                     is_fixation_point=is_fixation,
-                    phase_context=f"phase_active_{s_frame.timestamp_str.replace(':', 'm')}s",
-                    ball_uv=(med_u + 6.0, med_v),
-                    ruck_uv=(med_u - 6.0, med_v),
+                    phase_context=phase_ctx,
+                    ball_uv=ball_uv,
+                    ruck_uv=ruck_uv,
                     players=players,
                     frame_path=s_frame.file_path,
+                    officials=officials,
+                    frame_homography=frame_homog,
+                    near_touchline_ab=active_touch,
+                    defense_kit_hex=def_kit_hex,
+                    attack_kit_hex=att_kit_hex,
+                    is_active_play=is_active_play,
                 )
             )
-
-            if progress_callback and ((idx + 1) % 25 == 0 or (idx + 1) == total_frames):
-                progress_callback(idx + 1, total_frames, s_frame.timestamp_str)
 
         return tracked_sequence

@@ -185,9 +185,9 @@ def resolve_video_source(
     else:
         total = duration_sec or 4800.0
         if on_cpu and total > 120.0:
-            # Sample 4 active play windows across 1st and 2nd half (32s total = 160 frames @ 5 FPS -> ~20s on CPU)
-            anchors = [0.18, 0.36, 0.62, 0.80]
-            segments = [(round(total * r, 1), 8.0) for r in anchors]
+            # Sample 4 active in-half match windows (avoiding pre-match warmup <15m and post-match >85m)
+            anchors = [0.22, 0.35, 0.56, 0.68]
+            segments = [(round(total * r, 1), 9.0) for r in anchors]
         else:
             segments = [(0.0, min(total, 60.0))]
 

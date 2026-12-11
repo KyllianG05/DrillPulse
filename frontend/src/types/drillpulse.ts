@@ -43,6 +43,10 @@ export interface PitchSnapshot2D {
   players: PlayerNode2D[];
   breaches: BreachZone2D[];
   frame_jpeg_data_url?: string | null;
+  defense_kit_hex?: string | null;
+  attack_kit_hex?: string | null;
+  officials_count?: number;
+  phase_type?: "open_play" | "set_piece";
 }
 
 export interface DefensiveGapEvent {
@@ -186,7 +190,7 @@ export interface MatchCreateInput {
   is_demo?: boolean;
   club_name?: string;
   clip_duration_sec?: number;
-  defense_side?: "auto" | "left" | "right";
+  defense_side?: "auto" | "left" | "right" | "dark_kit" | "vivid_kit";
 }
 
 export interface HealthStatus {

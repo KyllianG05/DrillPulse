@@ -10,7 +10,7 @@ class PlayerNode2D(BaseModel):
     """Projected 2D metric coordinates of a tracked player on the 100m x 70m pitch."""
 
     track_id: int
-    jersey_number: int = Field(..., ge=1, le=25)
+    jersey_number: int = Field(..., ge=1, le=30)
     role: str
     team: Literal["defense", "attack"]
     x: float = Field(..., ge=-10.0, le=110.0, description="Longitudinal meters (0=own try-line, 100=opp try-line)")
@@ -55,6 +55,10 @@ class PitchSnapshot2D(BaseModel):
     players: list[PlayerNode2D]
     breaches: list[BreachZone2D] = Field(default_factory=list)
     frame_jpeg_data_url: str | None = None
+    defense_kit_hex: str | None = None
+    attack_kit_hex: str | None = None
+    officials_count: int = 0
+    phase_type: Literal["open_play", "set_piece"] = "open_play"
 
 
 class DefensiveGapEvent(BaseModel):

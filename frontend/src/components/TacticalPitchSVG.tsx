@@ -242,8 +242,33 @@ export function TacticalPitchSVG({
             <p className="text-xs text-slate-400 mt-0.5">{activeSnap.tactical_note}</p>
           </div>
         </div>
-        <div className="text-[11px] font-mono text-slate-400 shrink-0">
-          Zone : <span className="text-slate-200">{formatZoneLabel(activeSnap.zone)}</span>
+        <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-slate-400 shrink-0">
+          {activeSnap.defense_kit_hex && (
+            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-emerald-950/50 border border-emerald-700/40 text-emerald-200">
+              <span
+                className="w-2.5 h-2.5 rounded-full border border-white/40"
+                style={{ backgroundColor: activeSnap.defense_kit_hex }}
+              />
+              <span>Équipe D ({firstCurtainDefenders.length + backfieldDefenders.length})</span>
+            </span>
+          )}
+          {activeSnap.attack_kit_hex && (
+            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-sky-950/50 border border-sky-700/40 text-sky-200">
+              <span
+                className="w-2.5 h-2.5 rounded-full border border-white/40"
+                style={{ backgroundColor: activeSnap.attack_kit_hex }}
+              />
+              <span>Adversaire A ({attackers.length})</span>
+            </span>
+          )}
+          {(activeSnap.officials_count ?? 0) > 0 && (
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-fuchsia-950/50 border border-fuchsia-700/40 text-fuchsia-200">
+              <span>{activeSnap.officials_count} Arbitre(s) exclu(s) (ARB)</span>
+            </span>
+          )}
+          <span>
+            Zone : <span className="text-slate-200">{formatZoneLabel(activeSnap.zone)}</span>
+          </span>
         </div>
       </div>
 
@@ -258,11 +283,11 @@ export function TacticalPitchSVG({
         >
           {/* Left Panel: Actual Annotated Veo Frame */}
           {hasRealFrame && activeSnap.frame_jpeg_data_url && (
-            <div className="xl:col-span-5 rounded-lg border border-slate-800/90 bg-[#0b111c] overflow-hidden flex flex-col justify-between">
+            <div className="xl:col-span-6 rounded-lg border border-slate-800/90 bg-[#0b111c] overflow-hidden flex flex-col justify-between">
               <div className="px-3 py-2 border-b border-slate-800/80 flex items-center justify-between text-xs">
                 <span className="inline-flex items-center gap-1.5 font-medium text-emerald-300">
                   <Camera className="w-3.5 h-3.5" />
-                  <span>Image Vidéo Réelle Annotée YOLOv11</span>
+                  <span>Capture Veo 1080p • YOLOv11 HD + Filtrage Touche & Arbitre</span>
                 </span>
                 <span className="font-mono text-slate-400">{activeSnap.timestamp}</span>
               </div>
@@ -275,7 +300,7 @@ export function TacticalPitchSVG({
                 />
               </div>
               <div className="px-3 py-2 border-t border-slate-800/80 text-[11px] text-slate-400 font-mono">
-                Vert = Rideau Déf. (D1..DN) • Rouge = Brèche &gt;5m • Bleu = Attaque (A1..AN)
+                Vert = Défense (D) • Bleu = Attaque (A) • Violet = Arbitre exclu (ARB) • Jaune/Cyan = Ligne de touche
               </div>
             </div>
           )}
@@ -283,7 +308,7 @@ export function TacticalPitchSVG({
           {/* Right Panel (or Full Width): Interactive 2D SVG Pitch */}
           <div
             className={`${
-              hasRealFrame ? "xl:col-span-7" : "w-full"
+              hasRealFrame ? "xl:col-span-6" : "w-full"
             } overflow-x-auto rounded-lg border border-slate-800/90 bg-[#0b1512]`}
           >
             <svg

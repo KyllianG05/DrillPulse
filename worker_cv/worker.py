@@ -118,8 +118,8 @@ def _run_real_video_cv_pipeline(
             video_source=resolved.stream_url,
             match_id=match_id,
             sample_fps=settings.cv_sample_fps,
-            width=settings.cv_frame_width,
-            height=settings.cv_frame_height,
+            width=max(1920, settings.cv_frame_width),
+            height=max(1080, settings.cv_frame_height),
             segments=resolved.segments,
         )
         temp_dir = prep.temp_dir

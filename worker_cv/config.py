@@ -15,8 +15,8 @@ class WorkerSettings(BaseSettings):
     celery_result_backend: str = "redis://redis:6379/1"
 
     cv_sample_fps: int = 5
-    cv_frame_width: int = 1280
-    cv_frame_height: int = 720
+    cv_frame_width: int = 1920
+    cv_frame_height: int = 1080
     cv_gap_threshold_meters: float = 5.0
     cv_desync_threshold_meters: float = 1.5
     cv_realignment_benchmark_sec: float = 3.5

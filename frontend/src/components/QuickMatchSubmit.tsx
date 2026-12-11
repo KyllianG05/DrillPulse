@@ -14,7 +14,9 @@ export function QuickMatchSubmit({ onMatchCreated }: QuickMatchSubmitProps) {
   const [videoUrl, setVideoUrl] = useState<string>("");
   const [opponent, setOpponent] = useState<string>("RC Port-de-Bouc");
   const [clipDuration, setClipDuration] = useState<number>(30);
-  const [defenseSide, setDefenseSide] = useState<"auto" | "left" | "right">("auto");
+  const [defenseSide, setDefenseSide] = useState<
+    "auto" | "left" | "right" | "dark_kit" | "vivid_kit"
+  >("auto");
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [isDemoLoading, setIsDemoLoading] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -150,19 +152,28 @@ export function QuickMatchSubmit({ onMatchCreated }: QuickMatchSubmitProps) {
             htmlFor="select-defense-side"
             className="block text-xs font-medium text-slate-300 mb-1.5"
           >
-            Mon équipe à l&apos;écran
+            Mon équipe (Maillot / Côté)
           </label>
           <select
             id="select-defense-side"
             value={defenseSide}
             onChange={(e) =>
-              setDefenseSide(e.target.value as "auto" | "left" | "right")
+              setDefenseSide(
+                e.target.value as
+                  | "auto"
+                  | "left"
+                  | "right"
+                  | "dark_kit"
+                  | "vivid_kit"
+              )
             }
             className="w-full px-2.5 py-2.5 rounded-lg bg-[#090d16] border border-slate-800 text-sm text-slate-100 focus:outline-none focus:border-[#22c55e]"
           >
-            <option value="auto">Auto (Rideau détecté)</option>
-            <option value="left">Côté Gauche</option>
-            <option value="right">Côté Droit</option>
+            <option value="auto">Auto (Détection kit)</option>
+            <option value="dark_kit">Maillot Sombre (Noir / Marine)</option>
+            <option value="vivid_kit">Maillot Clair / Vif (Rouge / Blanc)</option>
+            <option value="left">Côté Gauche à l&apos;écran</option>
+            <option value="right">Côté Droit à l&apos;écran</option>
           </select>
         </div>
 

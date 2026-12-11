@@ -48,6 +48,10 @@ export interface PitchSnapshot2D {
   players: PlayerNode2D[];
   breaches: BreachZone2D[];
   frame_jpeg_data_url?: string | null;
+  defense_kit_hex?: string | null;
+  attack_kit_hex?: string | null;
+  officials_count?: number;
+  phase_type?: "open_play" | "set_piece";
 }
 
 export interface DefensiveGapEvent {

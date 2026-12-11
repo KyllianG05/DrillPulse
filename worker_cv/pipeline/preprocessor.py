@@ -58,14 +58,14 @@ def extract_and_filter_frames(
     video_source: str,
     match_id: str,
     sample_fps: int = 5,
-    width: int = 1280,
-    height: int = 720,
-    min_motion_threshold: float = 0.85,
+    width: int = 1920,
+    height: int = 1080,
+    min_motion_threshold: float = 0.65,
     segments: list[tuple[float, float]] | None = None,
 ) -> PreprocessedVideoResult:
     """
-    Decode match video strictly at 5 FPS (1280x720) via FFmpeg (supporting HTTP Range
-    timestamp segments like `#t=12:02`) and filter out static dead-time frames.
+    Decode match video strictly at 5 FPS (1920x1080 Full HD) via FFmpeg (supporting HTTP Range
+    timestamp segments like `#t=12:02`) and filter out completely frozen dead-time frames.
     """
     temp_dir = Path(tempfile.gettempdir()) / f"frames_{match_id}"
     cleanup_temp_frames(temp_dir)
@@ -98,7 +98,7 @@ def extract_and_filter_frames(
                 ffmpeg.input(video_source, **input_kwargs)
                 .filter("fps", fps=sample_fps)
                 .filter("scale", width, height)
-                .output(seg_pattern, qscale=4, loglevel="error")
+                .output(seg_pattern, qscale=2, loglevel="error")
                 .overwrite_output()
                 .run(capture_stdout=True, capture_stderr=True)
             )

@@ -44,7 +44,7 @@ class MatchCreate(BaseModel):
     club_name: str | None = Field(default=None, max_length=160)
     match_date: datetime | None = Field(default=None)
     clip_duration_sec: int = Field(default=30, ge=15, le=180)
-    defense_side: str = Field(default="auto", pattern="^(auto|left|right)$")
+    defense_side: str = Field(default="auto", pattern="^(auto|left|right|dark_kit|vivid_kit)$")
 
     @model_validator(mode="after")
     def normalize_demo_and_title(self) -> "MatchCreate":

@@ -1,16 +1,15 @@
-"""2D Rugby Pitch Homography calibration and projective transformation (OpenCV)."""
+"""2D Rugby Pitch Homography calibration, grass/white-line geometry detection, and OpenCV projection."""
 
 from __future__ import annotations
+
+from dataclasses import dataclass
 
 import cv2
 import numpy as np
 
 from shared.constants import PITCH_LENGTH_METERS, PITCH_WIDTH_METERS
 
-# 6-point calibration aligned 1-to-1 with screen & SVG orientation:
-# - Top of Veo 1280x720 video (far touchline, v ~ 272 px) -> Y = 5m (top of 2D SVG pitch)
-# - Bottom of Veo 1280x720 video (near touchline, v ~ 710 px) -> Y = 65m (bottom of 2D SVG pitch)
-# - Horizontal span (u = 60..1220 px) -> active 42m longitudinal match window around 50m
+# Default 6-point calibration (used by synthetic panoramic simulator & fallback)
 DEFAULT_CAMERA_LANDMARKS_PX = np.array(
     [
         [300.0, 274.0],   # Far touchline left   -> (X=34m, Y=5m)
@@ -34,6 +33,188 @@ DEFAULT_PITCH_LANDMARKS_M = np.array(
     ],
     dtype=np.float32,
 )
+
+
+@dataclass
+class PitchFrameGeometry:
+    """Detected playable grass field, white touchlines, and camera pan shear on a real video frame."""
+
+    width: int
+    height: int
+    v_far: np.ndarray
+    near_touchline_ab: tuple[float, float] | None
+    transverse_inv_slope: float
+    grass_lab: np.ndarray
+    grass_mask: np.ndarray
+
+
+def detect_pitch_geometry(frame_bgr: np.ndarray) -> PitchFrameGeometry:
+    """
+    Segment the rugby grass field and detect real white touchlines & transverse pitch lines
+    (22m / 10m / 50m / try-lines) to filter off-field staff and rectify follow-cam pan angle.
+    """
+    h, w = frame_bgr.shape[:2]
+    hsv = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2HSV)
+    grass = (
+        (hsv[:, :, 0] >= 27)
+        & (hsv[:, :, 0] <= 96)
+        & (hsv[:, :, 1] >= 28)
+        & (hsv[:, :, 2] >= 34)
+    ).astype(np.uint8) * 255
+
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (19, 19))
+    grass_clean = cv2.morphologyEx(grass, cv2.MORPH_CLOSE, kernel)
+    grass_clean = cv2.morphologyEx(grass_clean, cv2.MORPH_OPEN, kernel)
+
+    lab_img = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2LAB)
+    grass_pixels = lab_img[grass_clean > 0]
+    if len(grass_pixels) > 400:
+        sample_idx = np.random.RandomState(42).choice(
+            len(grass_pixels),
+            min(5000, len(grass_pixels)),
+            replace=False,
+        )
+        grass_lab = np.median(grass_pixels[sample_idx], axis=0).astype(np.float32)
+    else:
+        grass_lab = np.array([115.0, 115.0, 145.0], dtype=np.float32)
+
+    # 1. Far touchline curve v_far(u): top edge of sustained green turf per column
+    v_far = np.full(w, int(0.28 * h), dtype=np.int32)
+    xs: list[int] = []
+    ys: list[int] = []
+    min_run = max(30, int(0.04 * h))
+    for u in range(0, w, 16):
+        nz = np.where(grass_clean[:, u] > 0)[0]
+        if len(nz) > min_run:
+            xs.append(u)
+            ys.append(int(nz[0]))
+    if len(xs) >= 4:
+        v_far = np.interp(np.arange(w), xs, ys).astype(np.int32)
+
+    # 2. Morphological white-line extraction inside playable grass
+    gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY)
+    tophat_k = max(15, int(round(0.012 * w)) | 1)
+    tophat = cv2.morphologyEx(
+        gray,
+        cv2.MORPH_TOPHAT,
+        cv2.getStructuringElement(cv2.MORPH_RECT, (tophat_k, tophat_k)),
+    )
+    eroded_grass = cv2.erode(
+        grass_clean,
+        cv2.getStructuringElement(cv2.MORPH_RECT, (11, 11)),
+    )
+    white_lines = (
+        (tophat > 21)
+        & (gray > 136)
+        & (hsv[:, :, 1] < 82)
+        & (eroded_grass > 0)
+    ).astype(np.uint8) * 255
+
+    # Mask image borders so frame edges never trigger Hough segments
+    border = 12
+    white_lines[h - border :, :] = 0
+    white_lines[:border, :] = 0
+    white_lines[:, :border] = 0
+    white_lines[:, w - border :] = 0
+    white_dil = cv2.dilate(
+        white_lines,
+        cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)),
+    )
+
+    min_len = max(90, int(0.075 * w))
+    lines = cv2.HoughLinesP(
+        white_lines,
+        1,
+        np.pi / 180.0,
+        threshold=60,
+        minLineLength=min_len,
+        maxLineGap=30,
+    )
+
+    near_touchline_ab: tuple[float, float] | None = None
+    transverse_candidates: list[tuple[float, float]] = []
+
+    if lines is not None:
+        cand_touch: list[tuple[float, float, float, float, float]] = []
+        for seg in lines.reshape(-1, 4):
+            x1, y1, x2, y2 = map(float, seg)
+            dx = x2 - x1
+            dy = y2 - y1
+            length = float(np.hypot(dx, dy))
+            if abs(dx) < 20.0:
+                if abs(dy) >= 0.06 * h:
+                    transverse_candidates.append((dx / (dy if abs(dy) > 1e-3 else 1.0), length))
+                continue
+
+            slope = dy / dx
+            mid_y = 0.5 * (y1 + y2)
+            # Candidate near-touchline: shallow slope in lower half of image
+            if abs(slope) <= 0.36 and 0.48 * h <= mid_y <= 0.95 * h and length >= min_len:
+                intercept = y1 - slope * x1
+                cand_touch.append((slope, intercept, length, min(x1, x2), max(x1, x2)))
+            elif abs(slope) >= 0.38 and abs(dy) >= 0.06 * h:
+                inv_s = dx / dy
+                if abs(inv_s) <= 2.3:
+                    transverse_candidates.append((inv_s, length))
+
+        # Validate continuous white-pixel occupancy along candidate near-touchlines (rejects 5m/15m X-marks)
+        best_score = 0.0
+        for s0, b0, _, _, _ in cand_touch:
+            mid_v0 = s0 * (0.5 * w) + b0
+            inliers = [
+                c
+                for c in cand_touch
+                if abs(c[0] - s0) < 0.042 and abs((c[0] * 0.5 * w + c[1]) - mid_v0) < 22.0
+            ]
+            tot_len = sum(c[2] for c in inliers)
+            min_u = int(max(0, min(c[3] for c in inliers)))
+            max_u = int(min(w - 1, max(c[4] for c in inliers)))
+            span_u = max_u - min_u
+            if span_u < int(0.42 * w):
+                continue
+
+            s_avg = sum(c[0] * c[2] for c in inliers) / max(1.0, tot_len)
+            b_avg = sum(c[1] * c[2] for c in inliers) / max(1.0, tot_len)
+            us = np.arange(min_u, max_u, 4)
+            if len(us) < 15:
+                continue
+            vs = np.clip(np.round(s_avg * us + b_avg).astype(int), 0, h - 1)
+            occupancy = float(np.mean(white_dil[vs, us] > 0))
+            score = span_u * occupancy
+            if occupancy >= 0.42 and score > best_score:
+                best_score = score
+                near_touchline_ab = (float(s_avg), float(b_avg))
+
+    # Estimate transverse white-line inverse slope (du / dv along constant longitudinal X lines)
+    trans_inv_slope = 0.0
+    if transverse_candidates:
+        # Filter sign-consistent transverse lines when near touchline indicates pan direction
+        filtered_t = transverse_candidates
+        if near_touchline_ab is not None and abs(near_touchline_ab[0]) > 0.03:
+            expected_sign = -1.0 if near_touchline_ab[0] > 0 else 1.0
+            aligned_t = [t for t in transverse_candidates if t[0] * expected_sign >= -0.15]
+            if aligned_t:
+                filtered_t = aligned_t
+        vals = np.array([t[0] for t in filtered_t], dtype=np.float32)
+        weights = np.array([t[1] for t in filtered_t], dtype=np.float32)
+        order = np.argsort(vals)
+        cum_w = np.cumsum(weights[order])
+        med_idx = int(np.searchsorted(cum_w, 0.5 * cum_w[-1]))
+        trans_inv_slope = float(vals[order[min(med_idx, len(vals) - 1)]])
+    elif near_touchline_ab is not None:
+        trans_inv_slope = float(np.clip(-10.2 * near_touchline_ab[0], -1.45, 1.45))
+
+    trans_inv_slope = float(np.clip(trans_inv_slope, -1.55, 1.55))
+
+    return PitchFrameGeometry(
+        width=w,
+        height=h,
+        v_far=v_far,
+        near_touchline_ab=near_touchline_ab,
+        transverse_inv_slope=trans_inv_slope,
+        grass_lab=grass_lab,
+        grass_mask=grass_clean,
+    )
 
 
 class PitchHomography:
@@ -68,6 +249,78 @@ class PitchHomography:
             inv_matrix = np.linalg.inv(self.homography_matrix)
         self.inverse_matrix: np.ndarray = inv_matrix
 
+    @classmethod
+    def from_frame_geometry(
+        cls,
+        width: int,
+        height: int,
+        v_far_mid: float,
+        near_touchline_ab: tuple[float, float] | None,
+        transverse_inv_slope: float,
+    ) -> "PitchHomography":
+        """
+        Build a camera-pan-rectified homography from detected stadium grass & white pitch lines:
+        - Points along transverse white lines (du/dv = transverse_inv_slope) map to constant X meters
+        - Far touchline v_far maps to Y = 3.5m; near white touchline maps to Y = 66.5m
+        """
+        w = float(width)
+        h = float(height)
+        v_top = float(np.clip(v_far_mid, 0.16 * h, 0.46 * h))
+
+        if near_touchline_ab is not None:
+            s_near, b_near = near_touchline_ab
+            v_bot_mid = float(np.clip(s_near * (0.5 * w) + b_near, v_top + 0.24 * h, 1.15 * h))
+            y_bot_m = 66.5
+        else:
+            s_near = 0.0
+            v_bot_mid = float(max(v_top + 0.45 * h, 1.04 * h))
+            y_bot_m = 61.5
+
+        dv = max(200.0, v_bot_mid - v_top)
+        k_trans = float(np.clip(transverse_inv_slope, -1.45, 1.45))
+        shear_u = k_trans * dv
+
+        # Shift longitudinal zone smoothly with Veo pan (left pan k_trans < 0 -> ~34m, right pan -> ~66m)
+        x_center = float(np.clip(50.0 + 13.5 * k_trans, 26.0, 74.0))
+        half_span_x = 21.0
+
+        u_top_c = 0.50 * w - 0.36 * shear_u
+        u_bot_c = u_top_c + shear_u
+
+        top_half_w = 0.33 * w
+        bot_half_w = 0.52 * w
+
+        u_tl, u_tc, u_tr = u_top_c - top_half_w, u_top_c, u_top_c + top_half_w
+        u_bl, u_bc, u_br = u_bot_c - bot_half_w, u_bot_c, u_bot_c + bot_half_w
+
+        v_bl = v_bot_mid + s_near * (u_bl - 0.5 * w)
+        v_bc = v_bot_mid + s_near * (u_bc - 0.5 * w)
+        v_br = v_bot_mid + s_near * (u_br - 0.5 * w)
+
+        src_px = np.array(
+            [
+                [u_tl, v_top],
+                [u_tc, v_top],
+                [u_tr, v_top],
+                [u_bl, v_bl],
+                [u_bc, v_bc],
+                [u_br, v_br],
+            ],
+            dtype=np.float32,
+        )
+        dst_m = np.array(
+            [
+                [x_center - half_span_x, 3.5],
+                [x_center, 3.5],
+                [x_center + half_span_x, 3.5],
+                [x_center - half_span_x, y_bot_m],
+                [x_center, y_bot_m],
+                [x_center + half_span_x, y_bot_m],
+            ],
+            dtype=np.float32,
+        )
+        return cls(src_pixels=src_px, dst_meters=dst_m)
+
     def pixels_to_meters(
         self,
         points_uv: list[tuple[float, float]] | np.ndarray,
@@ -82,8 +335,8 @@ class PitchHomography:
         projected = cv2.perspectiveTransform(reshaped, self.homography_matrix).reshape(-1, 2)
 
         if clamp_to_pitch:
-            projected[:, 0] = np.clip(projected[:, 0], 3.0, PITCH_LENGTH_METERS - 3.0)
-            projected[:, 1] = np.clip(projected[:, 1], 2.5, PITCH_WIDTH_METERS - 2.5)
+            projected[:, 0] = np.clip(projected[:, 0], 2.0, PITCH_LENGTH_METERS - 2.0)
+            projected[:, 1] = np.clip(projected[:, 1], 2.0, PITCH_WIDTH_METERS - 2.0)
         return projected
 
     def meters_to_pixels(
