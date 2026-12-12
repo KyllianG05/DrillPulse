@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import time
 from pathlib import Path
@@ -15,6 +16,7 @@ from pipeline.homography import PitchHomography
 from pipeline.metrics import compute_tactical_metrics, project_tracked_sequence
 from pipeline.preprocessor import (
     cleanup_temp_frames,
+    detect_play_segments,
     extract_and_filter_frames,
     format_match_timestamp,
 )
@@ -93,6 +95,20 @@ def _run_real_video_cv_pipeline(
             on_cpu=on_cpu,
         )
 
+        sample_fps = settings.cv_sample_fps
+        coverage_mode = window_sec > 180.0
+        if coverage_mode:
+            base = resolved.start_timestamp_sec or 0.0
+            update_match_progress(
+                match_id,
+                status=MatchStatus.PROCESSING,
+                progress_pct=22,
+                stage=f"Repérage de TOUS les temps de jeu effectif ({int(window_sec // 60)} min scannées)...",
+            )
+            resolved = dataclasses.replace(resolved, segments=detect_play_segments(resolved.stream_url, base, window_sec))
+            sample_fps = min(sample_fps, 3)
+            logger.info("Effective-play segments (%d): %s", len(resolved.segments), resolved.segments)
+
         enriched_title: str | None = None
         if resolved.match_title:
             if resolved.start_timestamp_sec is not None:
@@ -110,14 +126,14 @@ def _run_real_video_cv_pipeline(
             match_id,
             status=MatchStatus.PROCESSING,
             progress_pct=26,
-            stage=f"Extraction FFmpeg {settings.cv_sample_fps} FPS ({seg_desc})...",
+            stage=f"Extraction FFmpeg {sample_fps} FPS ({seg_desc})...",
             resolved_title=enriched_title,
         )
 
         prep = extract_and_filter_frames(
             video_source=resolved.stream_url,
             match_id=match_id,
-            sample_fps=settings.cv_sample_fps,
+            sample_fps=sample_fps,
             width=max(1920, settings.cv_frame_width),
             height=max(1080, settings.cv_frame_height),
             segments=resolved.segments,
@@ -163,7 +179,7 @@ def _run_real_video_cv_pipeline(
             projected_frames=projected_2d,
             pipeline_mode="real_cv_yolo11",
             device_used=tracker.device,
-            sample_fps=settings.cv_sample_fps,
+            sample_fps=sample_fps,
             sampled_frames_count=len(prep.active_frames),
             effective_play_duration_sec=prep.effective_play_duration_sec,
             dead_time_filtered_sec=prep.dead_time_filtered_sec,

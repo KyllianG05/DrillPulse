@@ -187,6 +187,66 @@ def extract_and_filter_frames(
     )
 
 
+def detect_play_segments(
+    video_source: str,
+    start_sec: float,
+    duration_sec: float,
+    min_segment_sec: float = 4.0,
+    bridge_gap_sec: float = 6.0,
+    pad_sec: float = 2.0,
+) -> list[tuple[float, float]]:
+    """
+    Scan the WHOLE window cheaply (1 FPS, 256x144 gray) and return every effective-play interval
+    as (start_sec, duration_sec). Activity = inter-frame motion (follow-cam pans + player movement);
+    near-frozen stretches (stoppages, set-up, injuries) are dropped, short pauses are bridged.
+    """
+    w, h = 256, 144
+    kwargs: dict[str, float] = {"t": round(duration_sec, 2)}
+    if start_sec > 0:
+        kwargs["ss"] = round(start_sec, 2)
+    try:
+        out, _ = (
+            ffmpeg.input(video_source, **kwargs)
+            .filter("fps", fps=1)
+            .filter("scale", w, h)
+            .output("pipe:", format="rawvideo", pix_fmt="gray", loglevel="error")
+            .run(capture_stdout=True, capture_stderr=True)
+        )
+    except ffmpeg.Error as exc:
+        stderr_msg = exc.stderr.decode("utf-8", errors="replace") if exc.stderr else str(exc)
+        raise RuntimeError(f"FFmpeg play-detection scan failed: {stderr_msg}") from exc
+
+    frames = np.frombuffer(out, dtype=np.uint8)
+    n = frames.size // (w * h)
+    if n < 3:
+        return [(start_sec, duration_sec)]
+    frames = frames[: n * w * h].reshape(n, h, w).astype(np.float32)
+    diffs = np.abs(np.diff(frames, axis=0)).mean(axis=(1, 2))
+    act = np.concatenate([[diffs[0]], diffs])
+    act = np.convolve(act, np.ones(3) / 3.0, mode="same")
+
+    ref = float(np.percentile(act, 75))
+    thr = max(0.9, 0.45 * ref)
+    active = act >= thr
+    logger.info("Play scan: %d s scanned, activity p75=%.2f thr=%.2f, active=%.0f%%", n, ref, thr, 100.0 * active.mean())
+
+    runs: list[list[int]] = []
+    for i, a in enumerate(active):
+        if a:
+            if runs and i - runs[-1][1] <= bridge_gap_sec:
+                runs[-1][1] = i
+            else:
+                runs.append([i, i])
+    segs: list[tuple[float, float]] = []
+    for a, b in runs:
+        if (b - a + 1) < min_segment_sec:
+            continue
+        s0 = max(0.0, a - pad_sec)
+        s1 = min(float(n), b + 1 + pad_sec)
+        segs.append((round(start_sec + s0, 1), round(s1 - s0, 1)))
+    return segs or [(start_sec, min(duration_sec, 12.0))]
+
+
 def generate_synthetic_rugby_mp4(
     output_path: Path,
     duration_sec: int = 4,
