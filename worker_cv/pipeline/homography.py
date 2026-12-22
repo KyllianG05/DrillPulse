@@ -46,6 +46,7 @@ class PitchFrameGeometry:
     transverse_inv_slope: float
     grass_lab: np.ndarray
     grass_mask: np.ndarray
+    far_slope: float = 0.0
 
 
 def detect_pitch_geometry(frame_bgr: np.ndarray) -> PitchFrameGeometry:
@@ -206,7 +207,21 @@ def detect_pitch_geometry(frame_bgr: np.ndarray) -> PitchFrameGeometry:
 
     trans_inv_slope = float(np.clip(trans_inv_slope, -1.55, 1.55))
 
+    far_slope = 0.0
+    lo, hi = int(0.12 * w), int(0.88 * w)
+    if hi - lo > 50:
+        xs_f = np.arange(lo, hi, 8)
+        ys_f = v_far[xs_f].astype(np.float64)
+        sl, ic = np.polyfit(xs_f, ys_f, 1)
+        for _ in range(2):  # robust refit, drop trees / stands outliers
+            res = np.abs(ys_f - (sl * xs_f + ic))
+            keep = res <= max(6.0, 1.5 * float(np.median(res)))
+            if keep.sum() >= 6:
+                sl, ic = np.polyfit(xs_f[keep], ys_f[keep], 1)
+        far_slope = float(np.clip(sl, -0.2, 0.2))
+
     return PitchFrameGeometry(
+        far_slope=far_slope,
         width=w,
         height=h,
         v_far=v_far,
@@ -257,6 +272,7 @@ class PitchHomography:
         v_far_mid: float,
         near_touchline_ab: tuple[float, float] | None,
         transverse_inv_slope: float,
+        far_slope: float = 0.0,
     ) -> "PitchHomography":
         """
         Build a camera-pan-rectified homography from detected stadium grass & white pitch lines:
@@ -275,46 +291,56 @@ class PitchHomography:
             s_near = 0.0
             v_bot_mid = float(max(v_top + 0.45 * h, 1.04 * h))
             y_bot_m = 61.5
+        s_far = float(np.clip(far_slope, -0.2, 0.2))
 
-        dv = max(200.0, v_bot_mid - v_top)
+        # Pinhole camera on the touchline (side, ~mid pitch): image row v = v_h + A / D, where D is the
+        # distance from the camera along the pitch width. Solve horizon v_h from the two known touchlines.
+        # On a Veo mast overlooking a 70m pitch, player height ratio near/far is ~2.7-3.0 -> d_cam ~32m.
+        d_cam = 32.0  # effective optical setback: camera -> near touchline (m)
+        cam_h = 7.0   # camera height above turf (m)
+        d_near = d_cam + (66.5 - y_bot_m)
+        d_far = d_cam + (66.5 - 3.5)
+        denom = (1.0 / d_near) - (1.0 / d_far)
+        a_coef = (v_bot_mid - v_top) / max(denom, 1e-6)
+        v_h = v_top - a_coef / d_far
+
+        # Depth (width-of-pitch) lines are NOT parallel in the image: they fan out from a vanishing point
+        # on the horizon. Defensive lines (perpendicular to the touchline) are lines through that VP.
         k_trans = float(np.clip(transverse_inv_slope, -1.45, 1.45))
-        shear_u = k_trans * dv
+        u_c = 0.5 * w
+        u_vp = u_c + k_trans * (v_h - v_bot_mid)
+        u_vp = float(np.clip(u_vp, -2.5 * w, 3.5 * w))
 
-        # Shift longitudinal zone smoothly with Veo pan (left pan k_trans < 0 -> ~34m, right pan -> ~66m)
+        def near_pt(u: float) -> tuple[float, float]:
+            return u, v_bot_mid + s_near * (u - u_c)
+
+        def far_hit(pu: float, pv: float) -> tuple[float, float]:
+            # intersect line P->VP with far line v = v_top + s_far * (u - u_c)
+            du = u_vp - pu
+            dv = v_h - pv
+            if abs(dv) < 1e-6:
+                return pu, v_top
+            # param t: v = pv + t*dv ; u = pu + t*du
+            # pv + t*dv = v_top + s_far*(pu + t*du - u_c)
+            t = (v_top + s_far * (pu - u_c) - pv) / (dv - s_far * du)
+            return pu + t * du, pv + t * dv
+
+        u_left_n, u_right_n = 0.04 * w, 0.96 * w
+        nl = near_pt(u_left_n)
+        nr = near_pt(u_right_n)
+        fl = far_hit(*nl)
+        fr = far_hit(*nr)
+
+        px_per_m_near = max(10.0, (v_bot_mid - v_h) / cam_h)
+        half_span_x = float(np.clip(0.46 * w / px_per_m_near, 14.0, 44.0))
         x_center = float(np.clip(50.0 + 13.5 * k_trans, 26.0, 74.0))
-        half_span_x = 21.0
 
-        u_top_c = 0.50 * w - 0.36 * shear_u
-        u_bot_c = u_top_c + shear_u
-
-        top_half_w = 0.33 * w
-        bot_half_w = 0.52 * w
-
-        u_tl, u_tc, u_tr = u_top_c - top_half_w, u_top_c, u_top_c + top_half_w
-        u_bl, u_bc, u_br = u_bot_c - bot_half_w, u_bot_c, u_bot_c + bot_half_w
-
-        v_bl = v_bot_mid + s_near * (u_bl - 0.5 * w)
-        v_bc = v_bot_mid + s_near * (u_bc - 0.5 * w)
-        v_br = v_bot_mid + s_near * (u_br - 0.5 * w)
-
-        src_px = np.array(
-            [
-                [u_tl, v_top],
-                [u_tc, v_top],
-                [u_tr, v_top],
-                [u_bl, v_bl],
-                [u_bc, v_bc],
-                [u_br, v_br],
-            ],
-            dtype=np.float32,
-        )
+        src_px = np.array([fl, fr, nl, nr], dtype=np.float32)
         dst_m = np.array(
             [
                 [x_center - half_span_x, 3.5],
-                [x_center, 3.5],
                 [x_center + half_span_x, 3.5],
                 [x_center - half_span_x, y_bot_m],
-                [x_center, y_bot_m],
                 [x_center + half_span_x, y_bot_m],
             ],
             dtype=np.float32,

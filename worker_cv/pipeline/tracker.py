@@ -190,12 +190,12 @@ def _extract_kit_descriptor(
 
     kit_feat = np.array(
         [
-            t_lab[0] * 0.35,
-            t_lab[1] * 1.45,
-            t_lab[2] * 1.15,
-            s_lab[0] * 0.35,
-            s_lab[1] * 1.45,
-            s_lab[2] * 1.15,
+            t_lab[0] * 0.08,
+            t_lab[1] * 2.20,
+            t_lab[2] * 1.40,
+            s_lab[0] * 0.08,
+            s_lab[1] * 1.90,
+            s_lab[2] * 1.25,
         ],
         dtype=np.float32,
     )
@@ -395,7 +395,7 @@ class RugbyPlayerTracker:
                 tracker="bytetrack.yaml",
                 classes=[0],
                 conf=self.conf_threshold,
-                iou=0.70,
+                iou=0.45,
                 imgsz=self.imgsz,
                 max_det=65,
                 persist=not is_segment_jump,
@@ -452,6 +452,7 @@ class RugbyPlayerTracker:
                 v_far_mid=ema_v_far,
                 near_touchline_ab=ema_touch_ab,
                 transverse_inv_slope=ema_k_trans,
+                far_slope=geom.far_slope,
             )
 
             candidates: list[_RawCandidateBox] = []
@@ -542,11 +543,20 @@ class RugbyPlayerTracker:
             if progress_callback and ((idx + 1) % 20 == 0 or (idx + 1) == total_frames):
                 progress_callback(idx + 1, total_frames, s_frame.timestamp_str)
 
-        # Stage 2: Global Clip-Wide 2-Team Kit Clustering + ByteTrack Temporal Voting
+        # Stage 2: Global Clip-Wide 2-Team Kit Clustering (using per-detection samples so ID swaps
+        # across a long clip never blend the two team centroids!)
+        track_med_map: dict[tuple[int, int], np.ndarray] = {
+            k: np.median(np.vstack(feats), axis=0) for k, feats in track_kit_history.items() if feats
+        }
         if len(all_player_kit_feats) >= 4:
             feat_matrix = np.vstack(all_player_kit_feats)
-            kmeans = KMeans(n_clusters=2, n_init=12, random_state=42)
-            kmeans.fit(feat_matrix)
+            if len(feat_matrix) > 2500:
+                idx_sub = np.linspace(0, len(feat_matrix) - 1, 2500, dtype=int)
+                feat_fit = feat_matrix[idx_sub]
+            else:
+                feat_fit = feat_matrix
+            kmeans = KMeans(n_clusters=2, n_init=20, random_state=42)
+            kmeans.fit(feat_fit)
             kit_centers = kmeans.cluster_centers_
         else:
             kit_centers = np.array(
@@ -563,15 +573,16 @@ class RugbyPlayerTracker:
         first_seg_u: dict[int, list[float]] = {0: [], 1: []}
         first_seg_id = per_frame_raw[0][1] if per_frame_raw else 1
 
-        for (s_id, t_id), feats in track_kit_history.items():
-            med_feat = np.median(np.vstack(feats), axis=0)
+        for (s_id, t_id), med_feat in track_med_map.items():
             d0 = float(np.linalg.norm(med_feat - kit_centers[0]))
             d1 = float(np.linalg.norm(med_feat - kit_centers[1]))
             track_cluster_map[(s_id, t_id)] = 0 if d0 <= d1 else 1
 
         for _, s_id, _, _, _, p_list, _ in per_frame_raw:
             for c in p_list:
-                cl = track_cluster_map.get((c.seg_id, c.track_id), 0)
+                d0 = float(np.linalg.norm(c.kit_feat - kit_centers[0]))
+                d1 = float(np.linalg.norm(c.kit_feat - kit_centers[1]))
+                cl = 0 if d0 <= d1 else 1
                 cluster_bgr_samples[cl].append(c.torso_bgr)
                 if s_id == first_seg_id:
                     first_seg_u[cl].append(c.foot_u)
@@ -587,13 +598,20 @@ class RugbyPlayerTracker:
             else np.array([45.0, 45.0, 190.0])
         )
 
+        logger.info(
+            "Kit centers (Lab x weights): %s | tracks per cluster: %s | samples=%d",
+            np.round(kit_centers / np.array([0.08, 2.20, 1.40, 0.08, 1.90, 1.25])).astype(int).tolist(),
+            [sum(1 for v in track_cluster_map.values() if v == k) for k in (0, 1)],
+            len(all_player_kit_feats),
+        )
+
         # Determine which global kit cluster corresponds to the analyzed team ("defense")
         u0_med = float(np.median(first_seg_u[0])) if first_seg_u[0] else 0.0
         u1_med = float(np.median(first_seg_u[1])) if first_seg_u[1] else 9999.0
-        lum0 = float(kit_centers[0, 0] + kit_centers[0, 3])
-        lum1 = float(kit_centers[1, 0] + kit_centers[1, 3])
-        chroma0 = float(np.hypot(kit_centers[0, 1] / 1.45 - 128.0, kit_centers[0, 2] / 1.15 - 128.0))
-        chroma1 = float(np.hypot(kit_centers[1, 1] / 1.45 - 128.0, kit_centers[1, 2] / 1.15 - 128.0))
+        lum0 = float(kit_centers[0, 0] + kit_centers[0, 3]) / 0.08
+        lum1 = float(kit_centers[1, 0] + kit_centers[1, 3]) / 0.08
+        chroma0 = float(np.hypot(kit_centers[0, 1] / 2.20 - 128.0, kit_centers[0, 2] / 1.40 - 128.0))
+        chroma1 = float(np.hypot(kit_centers[1, 1] / 2.20 - 128.0, kit_centers[1, 2] / 1.40 - 128.0))
 
         if self.defense_side == "left":
             def_cluster = 0 if u0_med <= u1_med else 1
@@ -621,6 +639,9 @@ class RugbyPlayerTracker:
         # Stage 3: Build per-frame tracked players, metric motion activity, and ruck fixation points
         tracked_sequence: list[FrameTrackDetections] = []
         prev_track_xy: dict[tuple[int, int], tuple[float, float]] = {}
+        # Short-horizon EMA of team score (d1 - d0) per track so a single blurred frame doesn't
+        # flicker, while a ByteTrack ID swap later in the clip can NEVER poison earlier frames.
+        track_score_ema: dict[tuple[int, int], tuple[float, float]] = {}
         prev_frame_sec = -999.0
         last_fixation_sec = -999.0
 
@@ -628,6 +649,7 @@ class RugbyPlayerTracker:
             dt = s_frame.match_second - prev_frame_sec
             if dt > 1.8 or dt <= 0.0:
                 prev_track_xy.clear()
+                track_score_ema.clear()
 
             # Project candidate feet to rectified metric pitch for lateral ordering & velocity estimation
             players: list[TrackedPersonPixel] = []
@@ -647,7 +669,16 @@ class RugbyPlayerTracker:
                             frame_speeds_mps.append(spd)
                     prev_track_xy[key] = (float(xm), float(ym))
 
-                    cl = track_cluster_map.get(key, 0)
+                    d0 = float(np.linalg.norm(c.kit_feat - kit_centers[0]))
+                    d1 = float(np.linalg.norm(c.kit_feat - kit_centers[1]))
+                    inst_margin = d1 - d0  # > 0 => closer to cluster 0; < 0 => closer to cluster 1
+                    prev_ema = track_score_ema.get(key)
+                    if prev_ema is not None and (s_frame.match_second - prev_ema[1]) <= 0.65:
+                        margin = 0.45 * prev_ema[0] + 0.55 * inst_margin
+                    else:
+                        margin = inst_margin
+                    track_score_ema[key] = (margin, s_frame.match_second)
+                    cl = 0 if margin >= 0.0 else 1
                     if cl == def_cluster:
                         def_cands.append((c, float(xm), float(ym)))
                     else:
